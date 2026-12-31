@@ -8,6 +8,8 @@ A flight game for Windows, made for a young pilot. Fly 88 different planes round
 
 ![Enemy raid](pictures/11-enemy-raid.jpg)
 
+![Bases](pictures/13-military-bases.jpg)
+
 ## Keys
 
 | Key | What it does |
@@ -17,6 +19,7 @@ A flight game for Windows, made for a young pilot. Fly 88 different planes round
 | S | Slower and brakes. Standing still, let go and hold S again to back up |
 | A, D, V | Guns, missile, bomb (warplanes only) |
 | Q | Enemy raid: five waves of enemy fighters attack (planes with guns or missiles) |
+| J | War: your base and three team mates against three enemy bases (warplanes only) |
 | F, G, K | Flaps, wheels, air brakes |
 | L, E, B, P | Lights, engine, parking brake, autopilot |
 | C, or 1 to 9 and 0 | Cameras: behind, cockpit, wing, nose, tail, wheels, front, spin, fly-by, passenger |

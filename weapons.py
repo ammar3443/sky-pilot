@@ -159,6 +159,8 @@ class Arms:
         best, found = math.cos(math.radians(wide)), None
         enemies = [q for q in self.targets if getattr(q, "enemy", False) and q.gone <= 0]
         for q in enemies or self.targets:       # enemies come before practice targets
+            if getattr(q, "still", False):
+                continue
             v = q.pos - self.g.pos
             d = v.length()
             if q.gone <= 0 and 5 < d < far and (rafts or not q.raft) and v.dot(fwd) / d > best:
@@ -170,7 +172,9 @@ class Arms:
         for k in self.wait:
             self.wait[k] -= dt
         fwd = self.ways()
-        self.lock = self.seek(fwd, 24, 1700) if p.missile_at else None
+        was, self.lock = self.lock, (self.seek(fwd, 24, 1700) or g.war.aim(fwd)) if p.missile_at else None
+        if self.lock and self.lock is not was and getattr(self.lock, "enemy", False):
+            g.radio("lock")
         if g.held("a") and p.guns and self.wait["gun"] <= 0:
             self.wait["gun"] = .045
             self.side += 1
@@ -188,6 +192,7 @@ class Arms:
             g.puff(fwd * g.speed, .5, (1, .8, .35, .9), .06, 0, True, at=spot)
             if g.snd["gun"].status() != g.snd["gun"].PLAYING:
                 g.play("gun", .55)
+                g.radio("guns")
             g.shake = max(g.shake, .06)
         elif not g.held("a") and g.snd["gun"].status() == g.snd["gun"].PLAYING:
             g.snd["gun"].stop()
@@ -195,6 +200,7 @@ class Arms:
             self.wait["missile"] = .7
             self.launch(p.missile_at, self.missile, fwd * g.speed + Vec3(0, 0, -3), self.lock, True)
             g.play("missile", .8)
+            g.radio("fox")
         if g.held("v") and p.bomb_at and self.wait["bomb"] <= 0:
             if g.above < 12:
                 self.wait["bomb"] = 1.0
@@ -203,6 +209,7 @@ class Arms:
                 self.wait["bomb"] = p.bomb_gap
                 self.launch(p.bomb_at, self.bomb, fwd * g.speed + Vec3(0, 0, -2), None, False)
                 g.play("click", 1)
+                g.radio("bombs")
 
     def launch(self, spots, mesh, v, target, rocket):
         self.side += 1
@@ -241,7 +248,7 @@ class Arms:
             thing.blow()
             for _ in range(16):
                 g.chip(Vec3(p), random.choice([hexcol("ff5a14"), hexcol("f4f4f0")]), random.uniform(.2, .8), 24, 3)
-            if not getattr(thing, "enemy", False):
+            if not getattr(thing, "enemy", False) and not getattr(thing, "own_words", False):
                 self.score += 1
                 g.say("Great shot!  %d target%s" % (self.score, "" if self.score == 1 else "s"), 2)
         elif thing:
@@ -249,6 +256,9 @@ class Arms:
         if what == "the ground":
             self.scorch(p, size)
         if energy > .1:                     # the blast also reaches buildings close by
+            for q in self.targets:          # and planes that stand on the ground
+                if q is not thing and q.gone <= 0 and getattr(q, "still", False) and (q.pos - p).length() < size + q.size * .8:
+                    q.blow()
             near = {}
             for i in (-1, 0, 1):
                 for j in (-1, 0, 1):
@@ -366,7 +376,7 @@ class Arms:
         if g.state != "fly" or g.crashed or not (p.guns or p.missile_at or p.bomb_at):
             self.words.setText("")
             return
-        self.words.setText("   ".join(w for w, on in (("Hold A: guns", p.guns), ("D: missile", p.missile_at), ("V: bomb", p.bomb_at), ("Q: raid" if not g.raid.on else "Q: stop the raid", p.guns or p.missile_at)) if on))
+        self.words.setText("   ".join(w for w, on in (("Hold A: guns", p.guns), ("D: missile", p.missile_at), ("V: bomb", p.bomb_at), ("Q: raid" if not g.raid.on else "Q: stop the raid", (p.guns or p.missile_at) and not g.war.on), ("J: war" if not g.war.on else "J: stop the war", not g.raid.on)) if on))
         if view not in ("Behind", "Cockpit", "Nose"):
             return
         fwd = self.ways()

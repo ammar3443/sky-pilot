@@ -19,7 +19,7 @@ def turn_to(now, goal, step):
 
 
 class Enemy:
-    raft, tough, enemy = False, 6, True
+    raft, tough, enemy, whirl, bang = False, 6, True, 210, 9
 
     def __init__(self, raid, model, pos, h):
         self.raid, self.g = raid, raid.g
@@ -49,7 +49,8 @@ class Enemy:
             self.fall(dt)
             return
         g = self.g
-        to = g.pos - self.pos
+        at, v, ok = self.prey()
+        to = at - self.pos
         far = to.length()
         # come in from a distance, shoot, then turn away before it gets too close
         self.flee -= dt
@@ -57,7 +58,19 @@ class Enemy:
             self.flee = random.uniform(4, 6.5)
             side = Vec3(to.y, -to.x, 0).normalized() * random.choice((-1, 1))
             self.away = side * 420 - Vec3(to.x, to.y, 0).normalized() * 180 + Vec3(0, 0, random.uniform(20, 110))
-        goal = g.pos + self.away if self.flee > 0 else g.pos + g.arms.ways() * g.speed * min(1.2, far / 500)
+        goal = at + self.away if self.flee > 0 else at + v * min(1.2, far / 500)
+        self.steer(goal, v.length() * (1.25 if far > 500 else .98), dt)
+        if ok:
+            self.shoot(dt, to, far, v)
+
+    def prey(self):
+        """Who is it after? Where, how fast, and may it shoot?"""
+        g = self.g
+        return g.pos, g.arms.ways() * g.speed, not g.crashed
+
+    def steer(self, goal, fast, dt):
+        """Flies towards a place, over everything that is in the way."""
+        g = self.g
         for o in self.raid.enemies:         # keep apart from each other
             d = self.pos - o.pos
             if o is not self and not o.falling and d.length() < 70:
@@ -75,20 +88,18 @@ class Enemy:
         elif self.pos.z < floor + 30:
             up = max(up, 2)
         self.p += (max(-24, min(30, up)) - self.p) * min(1, dt * 1.9)
-        goal = max(50, min(105, g.speed * (1.25 if far > 500 else .98)))
-        self.speed += (goal - self.speed) * min(1, dt * .8)
+        self.speed += (max(50, min(115, fast)) - self.speed) * min(1, dt * .8)
         self.v = self.way() * self.speed
         self.pos += self.v * dt
         self.pos.z = max(self.pos.z, g.top_of(self.pos.x, self.pos.y) + 8)
         self.place()
-        self.shoot(dt, to, far)
 
-    def shoot(self, dt, to, far):
+    def shoot(self, dt, to, far, v):
         g = self.g
         self.wait -= dt
         self.gap -= dt
         if self.burst <= 0:
-            if self.wait <= 0 and far < 620 and not g.crashed and to.dot(self.way()) > far * .985:
+            if self.wait <= 0 and far < 620 and to.dot(self.way()) > far * .985:
                 self.burst, self.wait = 7, random.uniform(2.4, 4.2)
                 self.raid.sound(self.pos)
             return
@@ -96,17 +107,17 @@ class Enemy:
             self.gap = .085
             self.burst -= 1
             fwd = self.way()
-            aim = to + g.arms.ways() * g.speed * (far / 400)
+            aim = to + v * (far / 400)
             aim.normalize()
             if aim.dot(fwd) > .95:
                 aim += Vec3(*(random.gauss(0, .013) for _ in range(3)))
-                self.raid.bullet(self.pos + fwd * 9, aim)
+                self.raid.bullet(self.pos + fwd * 9, aim, not self.enemy)
                 g.puff(self.v, .6, (1, .6, .3, .9), .07, 0, True, at=self.pos + fwd * 9)
 
     def fall(self, dt):
         g = self.g
         self.p += (-52 - self.p) * min(1, dt * .7)
-        self.r += 210 * dt
+        self.r += self.whirl * dt
         self.speed = min(95, self.speed + 9 * dt)
         self.pos += self.way() * self.speed * dt
         self.place()
@@ -121,7 +132,7 @@ class Enemy:
             self.done = True
             what = g.world.hit(self.pos.x, self.pos.y, self.pos.z)
             thing = g.world.last[7] if what else None
-            g.arms.boom(Vec3(self.pos), "building" if thing else "the water" if ground < 0 else "the ground", thing, 9, .4, self.way() * 30)
+            g.arms.boom(Vec3(self.pos), "building" if thing else "the water" if ground < 0 else "the ground", thing, self.bang, .4, self.way() * 30)
 
 
 class Parachute:
@@ -140,29 +151,32 @@ class Parachute:
         return self.left > 0 and self.pos.z > max(self.g.world.height(self.pos.x, self.pos.y), 0) + 3.4
 
 
+def make_model(game, name, paint, stripe):
+    """A plane for the computer to fly, as one light piece that can be copied."""
+    p = next(c for c in HANGAR if c.name == name)(game.render, game.tex)
+    p.set_paint(p.paint_names().index(paint))
+    p.gear_up = 1.0
+    p.move_gear()
+    p.gear.removeNode()
+    for np, _ in p.glows:
+        np.removeNode()
+    for f in p.flames:
+        f.setSy(.55)
+    R = getattr(p, "R", 1.0)
+    m = Mesh()                              # a stripe, so that you can see who is who
+    m.tube([(-p.length * .22, R * 1.06), (-p.length * .17, R * 1.06)], hexcol(stripe), sides=24, wide=getattr(p, "wide", 1))
+    m.node(p.shell)
+    p.root.flattenStrong()
+    p.root.detachNode()
+    return p.root
+
+
 class Raid:
     def __init__(self, game):
         self.g = game
         self.on, self.wave, self.wait, self.score, self.hits, self.steps = False, 0, 0.0, 0, 0, 0
         self.enemies, self.bullets, self.chutes, self.started = [], [], [], False
-        self.models = []
-        by = {c.name: c for c in HANGAR}
-        for name, paint in zip(KINDS, ("Red", "Stealth black", "Red")):
-            p = by[name](game.render, game.tex)
-            p.set_paint(p.paint_names().index(paint))
-            p.gear_up = 1.0
-            p.move_gear()
-            p.gear.removeNode()
-            for np, _ in p.glows:
-                np.removeNode()
-            for f in p.flames:
-                f.setSy(.55)
-            m = Mesh()                      # a yellow stripe, so that you can see who is who
-            m.tube([(-p.length * .22, p.R * 1.06), (-p.length * .17, p.R * 1.06)], hexcol("ffc81e"), sides=24, wide=p.wide)
-            m.node(p.shell)
-            p.root.flattenStrong()
-            p.root.detachNode()
-            self.models.append(p.root)
+        self.models = [make_model(game, name, paint, "ffc81e") for name, paint in zip(KINDS, ("Red", "Stealth black", "Red"))]
         m, red, white = Mesh(), hexcol("e8452c", MATT), hexcol("f4f4f0", MATT)
         n = 16
         for k in range(n):
@@ -205,6 +219,8 @@ class Raid:
         elif not (g.plane.guns or g.plane.missile_at):
             g.say("Pick a fighter jet with guns first!", 2.5)
         else:
+            if g.war.on:
+                g.war.stop()
             self.on, self.wave, self.score = True, 0, 0
             self.begin()
 
@@ -212,7 +228,7 @@ class Raid:
         """Gets the wave ready; it comes once the player is in the air."""
         self.wait, self.hits, self.steps, self.started = 2.5, 0, 0, False
         self.g.play("siren", .7)
-        self.g.play("say_raid", 1)
+        self.g.radio("raid", True)
         self.g.say("Enemy fighters are coming!" if not self.g.ground else "Enemy fighters are coming!  Take off!", 3)
 
     def stop(self):
@@ -260,13 +276,15 @@ class Raid:
         near = max(0, 1 - (pos - self.g.pos).length() / 900)
         self.g.play("gun", .12 + .35 * near)
 
-    def bullet(self, pos, aim):
+    def bullet(self, pos, aim, ours=False):
         np = self.g.render.attachNewNode("enemy shot")
         self.g.arms.tracer.instanceTo(np)
         np.setColorScale(1, .35, .30, 1)
         np.setPos(pos)
         np.lookAt(pos + aim)
-        self.bullets.append([np, aim * 400, 2.0])
+        if ours:
+            np.setColorScale(.55, .8, 1, 1)
+        self.bullets.append([np, aim * 400, 2.0, ours])
 
     def hurt(self, spot):
         """A bullet hit the player."""
@@ -274,6 +292,8 @@ class Raid:
         g.shake = max(g.shake, .22)
         g.chip(Vec3(spot), hexcol("ffd27a"), .15, 12, .6)
         self.hits += 1
+        if self.hits == 1:
+            g.radio("hit")
         if self.hits < HITS:
             return
         self.hits = 0
@@ -292,6 +312,7 @@ class Raid:
         g = self.g
         self.score += 1
         self.chutes.append(Parachute(self, enemy.pos))
+        g.radio("kill%d" % random.randint(1, 4))
         left = sum(not e.falling for e in self.enemies)
         g.say("You got one!  %s" % ("%d left" % left if left else "The sky is clear!"), 2.4)
         g.play("pop", .6)
@@ -315,7 +336,7 @@ class Raid:
                 g.break_part(random.choice(("left", "right", "nose")), 2, Vec3(g.pos))
         big = min(7.5, 3 + g.plane.span * .35)
         for s in list(self.bullets):
-            np, v, left = s
+            np, v, left, _ = s
             a = np.getPos()
             b = a + v * dt
             s[2] = left - dt
@@ -339,6 +360,7 @@ class Raid:
             if self.wave >= len(WAVES):
                 self.on = self.started = False
                 g.play("win", .9)
+                g.radio("clear", True)
                 g.say("You won!  %d enemy fighters down!" % self.score, 6)
             else:
                 self.started, self.wait = False, 6.0
@@ -356,8 +378,11 @@ class Raid:
                            else "Take off!  Enemy fighters are coming" if g.ground else "Get ready!  Wave %d is coming" % (self.wave + 1))
         if view not in ("Behind", "Cockpit", "Nose"):
             return
-        wide = g.camLens.getAspectRatio()
-        for e, box, arrow in zip(alive, self.boxes, self.arrows):
+        self._point(alive, self.boxes, self.arrows, g.camLens.getAspectRatio())
+
+    def _point(self, alive, boxes, arrows, wide):
+        g = self.g
+        for e, box, arrow in zip(alive, boxes, arrows):
             q, at = g.cam.getRelativePoint(g.render, Point3(e.pos)), Point2()
             if q.y > 1 and g.camLens.project(q, at) and abs(at.x) < .95 and abs(at.y) < .92:
                 box.setPos(at.x * wide, 0, at.y)

@@ -77,6 +77,7 @@ class Other:
         self.final = trip.near(lane["x"], lane["final"], trip.long * .5)
         self.down = trip.near(lane["x"], lane["down"], trip.long * .5)
         self.over = None
+        self.lost = 0.0             # shot down: seconds until a new one comes
         self.s, self.v, self.up, self.turn, self.stops = start, 0.0, 0.0, 0.0, [0.0]
         self.steer = self.lift = self.r = self.p = 0.0
         self.engine = self.lights = self.gear_down = True
@@ -367,12 +368,12 @@ class Airport:
         if g.others != self.showing:
             self.showing = g.others
             for o in self.others:
-                o.plane.root.show() if g.others else o.plane.root.hide()
+                o.plane.root.show() if g.others and o.lost <= 0 else o.plane.root.hide()
         if g.others:
             for o in self.others:
                 o.update(t, dt)
                 near = (o.pos - g.pos).length() < 1500
-                if near:
+                if near and o.lost <= 0:
                     o.plane.animate(t, dt, o)
         eye = g.camera.getPos(g.render)
         if abs(eye.x - 130) > 900 or abs(eye.y) > 1300:
@@ -401,7 +402,7 @@ class Airport:
         if not self.showing:
             return False
         for o in self.others:
-            if (o.pos - p).lengthSquared() > 1600:
+            if o.lost > 0 or (o.pos - p).lengthSquared() > 1600:
                 continue
             q, n = o.plane.root.getRelativePoint(self.g.render, Point3(p)), o.plane
             r = getattr(n, "R", 1.5)

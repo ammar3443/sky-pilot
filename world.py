@@ -10,13 +10,14 @@ from panda3d.core import (BitMask32, BoundingSphere, CullBinManager, LODNode, Po
 import shaders
 from layout import (CELL, CELLS, CITY, CITY_BLOCK, CITY_STREET, GROUND, HALF, ROADS, RUNWAYS, SIZE, TOWN_BLOCK,
                     TOWN_STREET, TOWNS)
+import bases
 from ruin import Building, Ruin
 from shapes import GLASSY, MATT, METAL, Mesh, from_arrays, hexcol
 
 NO_SHADOW = BitMask32.bit(5)        # things hidden from the shadow camera
 # paved areas besides the runways: centre x, centre y, half width, half length
 APRONS = [(105, -150, 46, 330), (41, -690, 19, 10), (75, -590, 16, 112), (41, -20, 19, 10), (41, 560, 19, 10), (105, 370, 46, 200),
-          (-1218, -1400, 42, 230), (-1270, -1560, 11, 10), (-1270, -1240, 11, 10)]
+          bases.STRIP, (-1218, -1400, 42, 230), (-1270, -1560, 11, 10), (-1270, -1240, 11, 10)]
 
 
 class World:
@@ -25,12 +26,16 @@ class World:
         self.rnd = random.Random(7)
         self.texture = texture
         self.h = np.load(texture.path("height.npy"))
+        tops = bases.level(self.h)
+        self.pads = [(x, y, bases.WIDE, bases.WIDE, z) for (_, x, y), z in zip(bases.ENEMY, tops)]
+        self.mended = 0
         self.rows = self.h.tolist()         # plain lists are quicker for single look-ups
         self.solids, self.boxes = {}, 0
         self.blocks, self.attached, self.ruins, self.last = [], [], [], None      # meshes with buildings in them, signs, broken buildings, last thing hit
         self._land()
         self._airports()
         self._buildings()
+        self.bases = bases.build(self, tops)
         self._trees()
         self._sea()
         self._clouds()
@@ -83,13 +88,16 @@ class World:
             b.ruin = Ruin(game, b)
             self.ruins.append(b.ruin)
         b.ruin.hit(spot, go, energy)
-        while len(self.ruins) > 10:          # only so many broken buildings at once
-            self.ruins.pop(0).put_back()
+        loose = [r for r in self.ruins if not getattr(r.b, "keep", False)]
+        while len(loose) > 10:          # only so many broken buildings at once; those of a base stay broken
+            self.ruins.remove(loose[0])
+            loose.pop(0).put_back()
 
     def mend(self):
         for r in self.ruins:
             r.put_back()
         self.ruins = []
+        self.mended += 1
         for np_, _, _ in self.attached:
             np_.show()
 
@@ -118,7 +126,7 @@ class World:
         h = self.h.copy()
         c = np.linspace(-HALF, HALF, CELLS + 1, dtype=np.float32)
         X, Y = np.meshgrid(c, c)
-        for cx, cy, w, l in RUNWAYS + APRONS:       # sink the grass a little under the paving
+        for cx, cy, w, l in RUNWAYS + APRONS + [q[:4] for q in self.pads]:       # sink the grass a little under the paving
             h[(np.abs(X - cx) < w - 1) & (np.abs(Y - cy) < l - 1)] -= .5
         n = 32
         i, j = np.meshgrid(np.arange(n), np.arange(n))
@@ -150,6 +158,8 @@ class World:
             return np_
         for a in APRONS:
             slab(*a, GROUND + .06, "apron").setShaderInput("look", (0, 0, 0, 0))
+        for cx, cy, w, l, z in self.pads:
+            slab(cx, cy, w, l, z + .06, "apron").setShaderInput("look", (0, 0, 0, 0))
         for k, (cx, cy, w, l) in enumerate(RUNWAYS):
             np_ = slab(cx, cy, w, l, GROUND + .10, "runway")
             np_.setDepthOffset(1)
@@ -316,6 +326,7 @@ class World:
 
     def _trees(self):
         trees = np.load(self.texture.path("trees.npy"))
+        trees = trees[[not bases.clear(x, y) for x, y in trees[:, :2]]]
         rnd = random.Random(3)
 
         def shape(build):

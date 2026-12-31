@@ -43,13 +43,16 @@ from fleet import FIRST, GROUPS, HANGAR  # noqa: E402
 from layout import GROUND  # noqa: E402
 from lens import Lens  # noqa: E402
 from raid import Raid  # noqa: E402
+from civil import Airliner, Parked  # noqa: E402
 from shapes import Mesh, hexcol  # noqa: E402
 from town import Town  # noqa: E402
 from weapons import Arms  # noqa: E402
+from war import War  # noqa: E402
 from world import NO_SHADOW, World  # noqa: E402
 
 CEILING, EDGE = 1500, 4300
 START = (0, -690)
+RADIO = ("war", "bandits", "kill1", "kill2", "kill3", "kill4", "fox", "bombs", "guns", "hit", "base", "enemybase", "win", "lose", "wing", "lostwing", "flak", "lock", "civil", "clear", "repair")
 CAMERAS = [("Behind", 62), ("Cockpit", 84), ("Wing", 66), ("Nose", 72), ("Tail", 66), ("Wheels", 72),
            ("Front", 58), ("Spin around", 58), ("Fly-by", 40), ("Passenger", 84)]
 # where the light comes from and its colours: sun, brightness in the shade, sky near the ground, middle, top, glow round the sun
@@ -120,6 +123,7 @@ class Game(ShowBase):
         self.look_h = self.look_p = 0.0
         self.drag = self.grab = self.flyby = self.chase = None
         self.slow = 0.0
+        self.talk, self.talk_next, self.hush = None, [], {}
         self._sounds()
         self._hud()
         self._park_planes()
@@ -128,6 +132,8 @@ class Game(ShowBase):
         self.town = Town(self)
         self.arms = Arms(self)
         self.raid = Raid(self)
+        self.war = War(self)
+        self.arms.targets += [Airliner(self, o) for o in self.airport.others] + [Parked(self, *q) for q in self.parked]
         self.lens = Lens(self)
         self._glass()
         self.state = "title"
@@ -142,7 +148,7 @@ class Game(ShowBase):
                         ("g", lambda: self.press("gear")), ("f", lambda: self.press("flaps")), ("l", lambda: self.press("lights")),
                         ("e", lambda: self.press("engine")), ("b", lambda: self.press("brake")), ("p", lambda: self.press("pilot")), ("n", self.on_nose), ("k", lambda: self.press("spoilers")),
                         ("arrow_left", lambda: self.pick(-1)), ("arrow_right", lambda: self.pick(1)),
-                        ("tab", self.pick_group), ("q", self.on_raid), ("arrow_up", lambda: self.pick_colour(1)), ("arrow_down", lambda: self.pick_colour(-1)),
+                        ("tab", self.pick_group), ("q", self.on_raid), ("j", self.on_war), ("arrow_up", lambda: self.pick_colour(1)), ("arrow_down", lambda: self.pick_colour(-1)),
                         ("mouse1", self.on_click), ("mouse1-up", self.on_release)):
             self.accept(key, fn)
         for i in range(len(CAMERAS)):
@@ -322,6 +328,7 @@ class Game(ShowBase):
         by = {c.__name__: c for c in HANGAR}
         rows = [("B787", 122, -230, -90, 0), ("A380", 118, -140, -90, 1), ("Legacy", 100, 150, 180, 12), ("Falcon", -1206, -1290, 80, 6), ("Trainer", 98, 300, 200, 4),
                 ("Fighter", -1200, -1480, 80, 6), ("Fighter", -1200, -1430, 80, 6), ("Bomber", -1212, -1330, 90, 7), ("Galaxy", 108, 455, 90, 6)]
+        self.parked = []
         for name, x, y, h, colour in rows:
             p = by[name](self.render, self.tex)
             p.set_paint(colour)
@@ -333,12 +340,14 @@ class Game(ShowBase):
             p.root.setH(h)
             p.root.flattenStrong()
             across, along = (p.length / 2, p.span) if abs(math.sin(math.radians(h))) > .7 else (p.span, p.length / 2)
+            self.parked.append((p.root, x, y, GROUND + p.wheel, p.length))
             self.world.solid(x, y, GROUND, GROUND + p.wheel * 1.7, across * .9, along * .9, "a parked plane")
 
     def _sounds(self):
         names = ("engine", "jet", "pop", "ring", "boing", "win", "crash", "splash", "click", "chime",
                  "say_pullup", "say_stall", "say_gear", "say_bank", "say_sink", "say_overspeed",
                  "tyres", "rain", "wind", "thunder", "gun", "missile", "boom", "siren", "say_raid", "collapse", "crumble", "crunch", "say_mayday", "say_traffic", "say_cleared", "say_c100", "say_c50", "say_c30", "say_c20", "say_c10")
+        names += tuple("say_" + n for n in RADIO)
         self.snd = {n: self.loader.loadSfx(Filename.fromOsSpecific(self.tex.path(n + ".wav"))) for n in names}
         self.muted = False
         for n in ("engine", "jet", "rain", "wind"):
@@ -387,7 +396,7 @@ class Game(ShowBase):
         self.t_menu = text(self.pause, 0, .74, .15)
         self.rows, self.row = [], 0
         for k in range(len(self.menu())):
-            self.rows.append(text(self.pause, 0, .55 - k * .105, .063))
+            self.rows.append(text(self.pause, 0, .60 - k * .102, .060))
         text(self.pause, 0, -.90, .042, col=(.75, .85, .95, 1), words="Up and down: choose      Left and right, or a click: change      ESC: back")
         self.pause.hide()
 
@@ -403,6 +412,7 @@ class Game(ShowBase):
                 ("Crashes", "On" if self.crashes else "Off, just bounce", flip("crashes")),
                 ("Other planes", "On" if self.others else "Off", flip("others")),
                 ("Enemy raid", "On" if hasattr(self, "raid") and self.raid.on else "Off", lambda s: self.raid.stop() if self.raid.on else self.raid.switch() if self.came_from == "fly" else None),
+                ("War with the enemy bases", "On" if hasattr(self, "war") and self.war.on else "Off", lambda s: self.war.stop() if self.war.on else self.war.switch() if self.came_from == "fly" else None),
                 ("Graphics", "Best" if self.high else "Faster", lambda s: self.set_quality(not self.high)),
                 ("Sound", "Off" if self.muted else "On", flip("muted")),
                 ("Screen", "Full" if self.big else "Window", lambda s: self.set_fullscreen(not self.big)),
@@ -440,7 +450,7 @@ class Game(ShowBase):
         mw = self.mouseWatcherNode
         if not mw or not mw.hasMouse():
             return
-        k = round((.57 - mw.getMouseY()) / .105)
+        k = round((.62 - mw.getMouseY()) / .102)
         if 0 <= k < len(self.rows) and abs(mw.getMouseX()) < .6 and (click or mw.getMouseY() != self.old_mouse):
             self.old_mouse, self.row = mw.getMouseY(), k
             if click:
@@ -464,6 +474,9 @@ class Game(ShowBase):
     def on_space(self):
         if self.state == "title":
             self.state = "fly"
+            if self.war.on and not (self.plane.guns or self.plane.missile_at or self.plane.bomb_at):
+                self.war.stop()             # you cannot fight a war in an airliner
+                self.reset()
             self.show_title(False)
             self.nose = False
             self.play("say_cleared", .9)
@@ -600,6 +613,25 @@ class Game(ShowBase):
         if self.state == "fly" and not self.crashed:
             self.raid.switch()
 
+    def on_war(self):
+        if self.state == "fly" and not self.crashed:
+            self.war.switch()
+
+    def radio(self, name, now=False):
+        """Somebody talks on the radio. Only one voice at a time; now: this one is important."""
+        if self.muted:
+            return
+        busy = self.talk and self.snd[self.talk].status() == self.snd[self.talk].PLAYING
+        if busy:
+            if now and len(self.talk_next) < 2:
+                self.talk_next.append(name)
+            return
+        if not now and self.t < self.hush.get(name, 0):
+            return
+        self.hush[name] = self.t + {"guns": 14, "fox": 7, "bombs": 9, "lock": 12}.get(name, 5)
+        self.talk = "say_" + name
+        self.play(self.talk, .95)
+
     def on_nose(self):
         if hasattr(self.plane, "nose") and self.state == "fly" and self.ground and self.speed < 1:
             self.nose = not self.nose
@@ -679,8 +711,10 @@ class Game(ShowBase):
         if hasattr(self, "arms"):
             self.arms.clear()
             self.raid.again()
+            self.war.again()
         self.sore, self.leak, self.roll_speed, self.may_back = {}, 0.0, 0.0, False
-        self.pos = Vec3(START[0], START[1], GROUND + self.plane.wheel)
+        x, y = self.war.start if hasattr(self, "war") and self.war.on else START
+        self.pos = Vec3(x, y, GROUND + self.plane.wheel)
         self.h = self.p = self.r = 0.0
         self.speed = self.throttle = self.power = self.climb = self.above = 0.0
         self.rpm = .12
@@ -932,7 +966,7 @@ class Game(ShowBase):
             warning, voice = "SINK RATE", "sink"
         elif abs(self.r) > 38 and self.above < 60:
             warning, voice = "BANK ANGLE", "bank"
-        elif any((o.pos - self.pos).length() < 260 and not o.ground for o in self.airport.others) and self.others:
+        elif any((o.pos - self.pos).length() < 260 and not o.ground and o.lost <= 0 for o in self.airport.others) and self.others:
             warning, voice = "TRAFFIC!", "traffic"
         elif self.speed > top * 1.06:
             warning, voice = "OVERSPEED", "overspeed"
@@ -1262,6 +1296,9 @@ class Game(ShowBase):
                 self.fly(dt)
             self.arms.update(dt)
             self.raid.update(dt)
+            self.war.update(dt)
+            if self.talk_next and self.snd[self.talk].status() != self.snd[self.talk].PLAYING:
+                self.radio(self.talk_next.pop(0), True)
             self.move_bits(dt)
             self.shake *= max(0, 1 - dt * 2.2)
             for q in self.loose:
@@ -1442,6 +1479,7 @@ class Game(ShowBase):
         self.h_keys.setText("W faster   S slower   F flaps   G wheels   L lights   K air brakes   P autopilot   T time of day   Esc settings")
         self.arms.signs(name if not self.crashed else "")
         self.raid.signs(name)
+        self.war.signs(name)
         self.h_warn.setText(self.warning if self.t % .5 < .32 else "")
         self.msg_left -= dt
         if self.msg_left <= 0:

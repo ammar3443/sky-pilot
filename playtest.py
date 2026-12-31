@@ -1,7 +1,8 @@
 """Plays the game by itself, without a window or sound.
    python playtest.py planes 0,1,2 (or 2/8: the second of eight parts; also pieces and weapons)
    python playtest.py rules (or easy, alarms, airport, menus, damage, collapse, weather)   python playtest.py tour 737
-   python playtest.py raid rules (or raid F-15: a robot pilot fights all the waves)"""
+   python playtest.py raid rules (or raid F-15: a robot pilot fights all the waves)
+   python playtest.py war rules (or defend, fight, civil)"""
 import math
 import sys
 
@@ -108,8 +109,9 @@ def rules():
         assert not g.crashed and g.ground and g.pos.y == main.START[1], label + ": did not start again"
         print("%-16s %s" % (label, said))
     trees = [s for v in w.solids.values() for s in v if s[6] == "a tree" and s[2] < 40]
+    trees = [s for s in trees if s[3] - s[2] > 11 and max(abs(w.ground(s[0], s[1] - d) - s[2] - 2) for d in (20, 40, 60)) < 1.5]     # big, on flat land
     t = trees[len(trees) // 2]
-    air(t[0], t[1] - 60, t[2] + 5, 0)
+    air(t[0], t[1] - 60, t[2] + 8, 0)
     run(3)
     assert g.crashed or any(g.plane.hurt.values()), "flew through a tree"
     print("tree             ", g.h_msg.getText())
@@ -331,13 +333,159 @@ def raid(part):
     assert not R.enemies and not R.chutes and not R.bullets, (R.enemies, R.chutes)
 
 
+def flatten(base, leave=0):
+    from panda3d.core import Vec3
+    for b in base.left()[leave:]:
+        while not base.dead(b):
+            g.world.smash(g, b, Vec3(b.x, b.y, b.z + 3), Vec3(20, 0, 0), 1.5)
+
+
+def war(part):
+    from panda3d.core import Vec3
+    W = g.war
+    if part == "rules":
+        choose(who("Boeing 737"))
+        g.on_war()
+        assert not W.on, "a war without weapons"
+        for name in ("F-15", "B-52", "Corsair"):            # everybody can take off from our base
+            choose(who(name))
+            if W.on:
+                g.on_war()
+            g.on_war()
+            assert W.on and abs(g.pos.x + 1300) < 2
+            assert run(30, lambda: g.above > 45 or g.crashed, space=True, up=g.speed > 40) and not g.crashed, name + " cannot take off from the base"
+        choose(who("F-15"))
+        assert W.on, "another warplane keeps the war going"
+        # the team comes, and stays close
+        air(-1300, -1200, 300, 90, 75)
+        run(3)
+        assert len(W.friends) == 3 and not g.crashed
+        run(25, left=True)
+        far = [(f.pos - g.pos).length() for f in W.friends]
+        print("team mates are", [round(q) for q in far], "m away")
+        assert min(far) < 400 and not g.crashed
+        g.brake = False
+        # landing at home repairs the plane
+        g.plane.set_harm("nose", 1)
+        g.reset()
+        g.plane.set_harm("left", 1)
+        run(1)
+        assert not any(g.plane.hurt.values()) and "say_repair" in seen, "no repair"
+        # losing
+        flatten(W.home, 3)
+        run(1)
+        assert not W.on and not W.friends and not W.enemies, "should have lost"
+        g.world.mend()
+        assert len(W.home.left()) == len(W.home.parts)
+        # winning
+        g.on_war()
+        air(-1300, -1200, 300, 90, 75)
+        for k, b in enumerate(W.theirs):
+            flatten(b)
+            run(1)
+            assert W.on == (k < 2), k
+        assert "say_win" in seen and "say_enemybase" in seen
+        g.world.mend()
+        assert not g.world.ruins and all(len(b.left()) == len(b.parts) for b in W.theirs)
+        print("team, repair, losing and winning ok")
+    elif part == "defend":
+        # nobody helps: the bombers reach our base and damage it, but it takes a while
+        choose(who("F-15"))
+        g.on_war()
+        W.team = lambda dt: None
+        W.next = 1
+        hit = 0
+        for t in range(230):
+            g.pos, g.ground, g.speed, g.p, g.r = Vec3(3000, 3000, 900), False, 70, 0, 0
+            run(1)
+            if not hit and len(W.home.left()) < len(W.home.parts):
+                hit = t
+            if not W.on:
+                break
+        print("first building lost after", hit, "s;", len(W.home.left()), "of", len(W.home.parts), "left after", t, "s")
+        assert hit > 20, "the bombers never hit anything, or much too soon"
+        assert t > 100, "lost too soon"
+    elif part == "fight":
+        choose(who("F-15"))
+        g.on_war()
+        for b in W.theirs[1:]:
+            flatten(b)
+        b, t, lost, runs = W.theirs[0], 0, 0, 0
+        air(b.x - 1900, b.y - 1000, 320, -60, 75)
+        away = 0
+        while W.on and t < 330:
+            if g.crashed:
+                lost += 1
+                air(b.x - 1900, b.y - 1000, 320, -60, 75)
+            left = b.left()
+            if not left:
+                run(.2)
+                continue
+            q = min(left, key=lambda q: math.hypot(q.x - g.pos.x, q.y - g.pos.y))
+            d = Vec3(q.x, q.y, b.z + 60) - g.pos
+            flat = d.xy.length()
+            away -= .1
+            if flat < 330 and away <= 0:
+                away, runs = 9, runs + 1
+            side = (math.degrees(math.atan2(-d.x, d.y)) - g.h + 180) % 360 - 180
+            keys = {"space": g.speed < 80}
+            if away > 0:
+                keys.update(up=g.p < 12 and g.above < 300, v=away > 7)
+            else:
+                up = math.degrees(math.atan2(d.z, max(1, flat)))
+                keys.update(left=side > 4, right=side < -4, up=g.p < up - 2 or g.above < 60, down=g.p > up + 2 and g.above > 90, d=abs(side) < 9 and flat < 1300)
+            run(.1, **keys)
+            t += .1
+        print("one base:", "destroyed" if not W.on else "%d left" % len(b.left()), "in", round(t), "s, runs", runs, "lost planes", lost, "shot down", W.score)
+        assert not W.on and "say_win" in seen
+    else:       # civilian planes
+        g.others = True
+        choose(who("F-15"))
+        run(1)
+        o = g.airport.others[2]
+        c = next(q for q in g.arms.targets if getattr(q, "o", None) is o)
+        o.passed, o.wait, o.s, o.v = {"push", "hold"}, 0, o.off + 1500, 60
+        run(1)
+        assert not o.ground
+        air(0, -3000, 500, 180)
+        c.blow()
+        assert o.lost > 0 and c.np and len(g.raid.chutes) == 7
+        ok = run(30, lambda: not c.np)
+        assert ok, "it never came down"
+        o.ground = True
+        assert run(60, lambda: o.lost <= 0) and c.gone <= 0 or run(5, lambda: c.gone <= 0), "no new airliner"
+        # a missile finds one that flies
+        n = 0
+        while o.ground and n < 200:
+            run(1)
+            g.pos, g.p, g.r = Vec3(0, -3000, 700), 0, 0
+            n += 1
+        g.reset()
+        g.pos, g.h, g.ground, g.speed = o.pos + Vec3(0, -500, 0), 0, False, 70
+        run(.2)
+        p = next(q for q in g.arms.targets if getattr(q, "still", False))
+        p.blow()
+        assert p.gone > 0
+        g.world.mend()
+        run(.2)
+        assert p.gone <= 0
+        run(.2, d=True)
+        print("airliner in the air after", n, "s, locked:", g.arms.lock is c)
+        assert "say_civil" in seen
+        # bombs next to a parked plane
+        g.reset()
+        g.arms.boom(Vec3(p.pos.x + 12, p.pos.y, 14), "the ground", None, 9, 1.3, Vec3(0))
+        assert p.gone > 0, "a bomb next to a parked plane did nothing"
+
+
 def weather():
     choose(who("Boeing 737"))
     for k, name in enumerate(main.WEATHER):
         g.weather = k
         air(0, 0, 500, 0)
+        run(4)                      # thunder from the storm before this may still roll
         seen.clear()
-        run(22)
+        run(18)
         assert not g.crashed and not g.stalled, name
         assert abs(g.rain - name[2]) < .05 and ("thunder" in seen) == bool(name[4]), (name, g.rain, seen)
         # and landing in it
@@ -565,8 +713,8 @@ def some():
 
 if job in ("planes", "pieces", "weapons"):
     {"planes": planes, "pieces": pieces, "weapons": weapons}[job](some())
-elif job == "raid":
-    raid(sys.argv[2])
+elif job in ("raid", "war"):
+    {"raid": raid, "war": war}[job](sys.argv[2])
 elif job != "tour":
     {"rules": rules, "easy": easy, "alarms": alarms, "airport": airport, "menus": menus, "damage": damage, "collapse": collapse, "weather": weather}[job]()
 else:
