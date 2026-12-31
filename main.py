@@ -7,7 +7,7 @@ import sys
 
 import numpy as np
 from panda3d.core import (AntialiasAttrib, BitMask32, CardMaker, ClockObject, Filename, FrameBufferProperties,
-                          GraphicsOutput, GraphicsPipe, KeyboardButton, LColor, LMatrix4f, MouseButton, NodePath, OrthographicLens,
+                          GraphicsOutput, GraphicsPipe, KeyboardButton, LineSegs, LColor, LMatrix4f, MouseButton, NodePath, OrthographicLens,
                           PerspectiveLens, Camera, Point2, Point3, SamplerState, TextNode, Texture,
                           TransparencyAttrib, Vec3, Vec4, WindowProperties, loadPrcFileData)
 
@@ -39,9 +39,12 @@ import shaders  # noqa: E402
 from crash import Loose, Wreck  # noqa: E402
 from airport import Airport  # noqa: E402
 from cockpit import WORDS, Cabin, Cockpit, make_room  # noqa: E402
-from jets import HANGAR  # noqa: E402
+from fleet import FIRST, GROUPS, HANGAR  # noqa: E402
 from layout import GROUND  # noqa: E402
+from lens import Lens  # noqa: E402
 from shapes import Mesh, hexcol  # noqa: E402
+from town import Town  # noqa: E402
+from weapons import Arms  # noqa: E402
 from world import NO_SHADOW, World  # noqa: E402
 
 CEILING, EDGE = 1500, 4300
@@ -59,7 +62,9 @@ TIMES = [
     ("Night", dict(sunDir=(.45, .55, .62), sunCol=(.26, .33, .50), ambCol=(.085, .105, .17), skyLow=(.030, .042, .080), skyMid=(.014, .024, .056),
                    skyTop=(.005, .009, .026), skyGlow=(.10, .12, .17), night=1, hillOn=0, fog=1)),
 ]
-WEATHER = [("Clear", 1.0), ("Hazy", 3.2), ("Thick fog", 11.0)]
+# name, haze, rain or snow, is it snow, storm
+WEATHER = [("Clear", 1.0, 0, 0, 0), ("Hazy", 3.2, 0, 0, 0), ("Thick fog", 11.0, 0, 0, 0), ("Rain", 3.0, .7, 0, 0), ("Thunderstorm", 3.6, 1.0, 0, 1),
+           ("Snow", 3.6, .8, 1, 0)]
 # the autopilot's sightseeing tour of the island: x, y, height
 TOUR = [(0, 1500, 260), (900, 1500, 300), (1500, 1150, 330), (1150, 300, 330), (1250, -500, 260), (900, -1400, 230), (0, -1900, 230),
         (-900, -2000, 240), (-1300, -900, 260), (-900, 300, 330), (-500, 900, 300)]
@@ -119,8 +124,12 @@ class Game(ShowBase):
         self._park_planes()
         self.airport = Airport(self)
         self.cabin = Cabin(self.room, self.font)
+        self.town = Town(self)
+        self.arms = Arms(self)
+        self.lens = Lens(self)
+        self._glass()
         self.state = "title"
-        self.choose_plane(1)
+        self.choose_plane(FIRST)
         self.show_title(True)
         self.wait_text.removeNode()
 
@@ -131,7 +140,7 @@ class Game(ShowBase):
                         ("g", lambda: self.press("gear")), ("f", lambda: self.press("flaps")), ("l", lambda: self.press("lights")),
                         ("e", lambda: self.press("engine")), ("b", lambda: self.press("brake")), ("p", lambda: self.press("pilot")), ("n", self.on_nose), ("k", lambda: self.press("spoilers")),
                         ("arrow_left", lambda: self.pick(-1)), ("arrow_right", lambda: self.pick(1)),
-                        ("arrow_up", lambda: self.pick_colour(1)), ("arrow_down", lambda: self.pick_colour(-1)),
+                        ("tab", self.pick_group), ("arrow_up", lambda: self.pick_colour(1)), ("arrow_down", lambda: self.pick_colour(-1)),
                         ("mouse1", self.on_click), ("mouse1-up", self.on_release)):
             self.accept(key, fn)
         for i in range(len(CAMERAS)):
@@ -178,10 +187,12 @@ class Game(ShowBase):
         white.makeRamImage()
         self.now, self.time_i = {k: np.array(v, float) for k, v in TIMES[1][1].items()}, 1
         self.weather, self.fogged = 0, 1.0
+        self.rain = self.wet = self.white = self.flash = self.gust = 0.0
+        self.snowing, self.next_bolt, self.bolt, self.load = False, 5.0, None, 0.0
         for name, value in (("lampPos", Vec3(0)), ("lampDir", Vec3(0, 1, 0)), ("lampOn", 0.0), ("fire", Vec4(0, 0, 0, 0))):
             r.setShaderInput(name, value)
         for name, value in (("look", (0, 0, 0, 0)), ("box", (0, 0, 1, 1)), ("belly", Vec3(1)), ("camPos", Vec3(0)), ("time", 0.0),
-                            ("decalTex", white), ("harm", (0, 0, 0, 0)), ("cuts", (1e4, 1e4, 1e4, 1e4)), ("frame", (0, 1, 1, 0)),
+                            ("decalTex", white), ("harm", (0, 0, 0, 0)), ("cuts", (1e4, 1e4, 1e4, 1e4)), ("frame", (0, 1, 1, 0)), ("flex", 0.0),
                             ("bodyMat", LMatrix4f.identMat()), ("wound0", Vec4(0)), ("wound1", Vec4(0)), ("wound2", Vec4(0)), ("noiseTex", tex("noise.png")), ("reliefTex", tex("relief.png", repeat=False)),
                             ("groundTex", tex("ground.jpg", repeat=False, aniso=16))):
             r.setShaderInput(name, value)
@@ -229,12 +240,30 @@ class Game(ShowBase):
         goal, ease = TIMES[self.time_i][1], min(1, dt * 1.6) if dt else 1
         for k, v in self.now.items():
             self.now[k] = v + (np.array(goal[k], float) - v) * ease
-        self.fogged += (WEATHER[self.weather][1] - self.fogged) * ease
+        _, fog, fall, snow, storm = WEATHER[self.weather]
+        self.fogged += (fog - self.fogged) * ease
+        self.snowing = bool(snow) if fall else self.snowing
+        self.rain += (fall - self.rain) * ease
+        self.rain = 0 if self.rain < .01 and not fall else self.rain
+        self.wet += ((fall if not snow else 0) - self.wet) * (min(1, dt * .5) if dt else 1)       # the ground dries slowly
+        self.white += (float(fall and snow) - self.white) * (min(1, dt * .3) if dt else 1)
+        self.gust += (storm - self.gust) * ease
+        self.flash = max(0, self.flash - (dt or 1) * 3.2)
+        grey = min(1, self.rain * 1.1) * (.80 + .2 * self.gust)
+        now = dict(self.now)
+        dull = np.array((.42, .47, .54)) * (.75 - .3 * self.gust) * (1 - .93 * self.now["night"])
+        now["sunCol"] = now["sunCol"] * (1 - .82 * grey)
+        now["ambCol"] = now["ambCol"] * (1 - .30 * grey) + np.array((1.1, 1.2, 1.5)) * self.flash
+        now["skyGlow"] = now["skyGlow"] * (1 - .95 * grey)
+        for k in ("skyLow", "skyMid", "skyTop"):
+            now[k] = now[k] * (1 - grey) + dull * grey * (1 if k != "skyTop" else .7) + np.array((.3, .33, .4)) * self.flash
         self.sun = Vec3(*self.now["sunDir"])
         self.sun.z = max(self.sun.z, .1)
         self.sun.normalize()
         for scene in (self.render, self.room):
-            for k, v in self.now.items():
+            scene.setShaderInput("wet", float(self.wet))
+            scene.setShaderInput("snow", float(self.white))
+            for k, v in now.items():
                 if k == "sunDir":
                     v = self.sun
                 elif k == "fog":
@@ -306,10 +335,10 @@ class Game(ShowBase):
     def _sounds(self):
         names = ("engine", "jet", "pop", "ring", "boing", "win", "crash", "splash", "click", "chime",
                  "say_pullup", "say_stall", "say_gear", "say_bank", "say_sink", "say_overspeed",
-                 "tyres", "collapse", "crumble", "crunch", "say_mayday", "say_traffic", "say_cleared", "say_c100", "say_c50", "say_c30", "say_c20", "say_c10")
+                 "tyres", "rain", "thunder", "gun", "missile", "boom", "collapse", "crumble", "crunch", "say_mayday", "say_traffic", "say_cleared", "say_c100", "say_c50", "say_c30", "say_c20", "say_c10")
         self.snd = {n: self.loader.loadSfx(Filename.fromOsSpecific(self.tex.path(n + ".wav"))) for n in names}
         self.muted = False
-        for n in ("engine", "jet"):
+        for n in ("engine", "jet", "rain"):
             self.snd[n].setLoop(True)
             self.snd[n].setVolume(0)
             self.snd[n].play()
@@ -422,8 +451,8 @@ class Game(ShowBase):
         p = self.plane
         self.t_plane.setText("<    %s    >" % p.name)
         self.t_group.setText("%s   %d of %d" % (p.group, self.plane_i + 1, len(HANGAR)))
-        self.t_colour.setText("Left and right: pick a plane      Up and down: %s (%s)" % (
-            "airline" if hasattr(p, "airline") else "colour", p.paint_names()[self.paint]))
+        self.t_colour.setText("Left and right: pick a plane      TAB: next kind      Up and down: %s (%s)" % (
+            "airline" if p.airline else "colour", p.paint_names()[self.paint]))
         self.t_crash.setText("Crashes are %s (press X to change)" % ("ON" if self.crashes else "OFF: you just bounce"))
 
     # ---------- keys and buttons ----------
@@ -473,6 +502,13 @@ class Game(ShowBase):
             self.choose_plane((self.plane_i + step) % len(HANGAR))
             self.show_title(True)
 
+    def pick_group(self):
+        """TAB jumps to the next kind of plane."""
+        if self.state == "title":
+            here = [i for i in GROUPS if i <= self.plane_i][-1]
+            self.choose_plane(GROUPS[(GROUPS.index(here) + 1) % len(GROUPS)])
+            self.show_title(True)
+
     def pick_colour(self, step):
         if self.state == "pause":
             self.menu_key(step, 0)
@@ -502,10 +538,10 @@ class Game(ShowBase):
 
     def next_camera(self):
         i = (self.cam_i + 1) % len(CAMERAS)
-        self.set_camera(0 if CAMERAS[i][0] == "Passenger" and not hasattr(self.plane, "airline") else i)
+        self.set_camera(0 if CAMERAS[i][0] == "Passenger" and not self.plane.airline else i)
 
     def set_camera(self, i):
-        if CAMERAS[i][0] == "Passenger" and not hasattr(self.plane, "airline"):
+        if CAMERAS[i][0] == "Passenger" and not self.plane.airline:
             self.say("Only airliners carry passengers", 1.8)
         elif self.state != "title":
             if CAMERAS[i][0] == "Passenger" and self.cam_i != i:
@@ -632,6 +668,8 @@ class Game(ShowBase):
             q.remove()
         self.loose, self.shake, self.scene_at, self.watch_from = [], 0.0, None, None
         self.plane.mend()
+        if hasattr(self, "arms"):
+            self.arms.clear()
         self.sore, self.leak, self.roll_speed, self.may_back = {}, 0.0, 0.0, False
         self.pos = Vec3(START[0], START[1], GROUND + self.plane.wheel)
         self.h = self.p = self.r = 0.0
@@ -690,6 +728,7 @@ class Game(ShowBase):
                 self.reset()
                 self.say("Try again!  Hold SPACE to go", 3)
             return
+        self.arms.fire(dt)
         plane = self.plane
         steer = self.held("right") - self.held("left")
         lift = self.held("up") - self.held("down")
@@ -763,7 +802,8 @@ class Game(ShowBase):
             a = math.radians(self.h)
             self.pos += Vec3(-math.sin(a), math.cos(a), 0) * self.speed * dt
             g = self.world.ground(self.pos.x, self.pos.y)
-            self.climb = 0
+            self.climb, self.load = 0, self.load * max(0, 1 - dt * 3) + min(1, dt * 3) * min(.8, (self.speed / 45) ** 2)
+            self.shake = max(self.shake, min(.10, self.speed * .0018))      # the runway rumbles under the wheels
             if g < .5:
                 self.crash("the water", g)
             elif self.world.slope(self.pos.x, self.pos.y) > .45 and self.speed > 6:
@@ -784,7 +824,7 @@ class Game(ShowBase):
             self.speed = max(slowest + 1, self.speed - 20 * dt)
         self.speed = max(12, self.speed)
         # close to flat ground with little power, the plane helps you land softly
-        flat = g > .5 and self.above < 70 and self.world.slope(self.pos.x, self.pos.y) < .12
+        flat = g > .5 and self.above < 70 and self.world.slope(self.pos.x, self.pos.y) < (.2 if self.above < 25 else .12)
         calm = flat and self.throttle < .55
         self.r += (self.steer * 46 * (min(1, .25 + self.above / 45) if calm else 1) + lost * (5 if calm else 13) - self.r) * ease
         self.h -= self.r / 46 * plane.turn * dt
@@ -812,6 +852,14 @@ class Game(ShowBase):
         self.p += (want - self.p) * ease
         a, b = math.radians(self.h), math.radians(self.p)
         self.climb = math.sin(b) * self.speed
+        # how hard the wings work: more in turns and pull-ups, and it shakes in rough air
+        self.load += ((1 / max(.5, math.cos(math.radians(self.r))) + (want - self.p) * .03) * min(1, self.speed / 50) - self.load) * min(1, dt * 4)
+        rough = self.gust * .9 + .10 * self.rain + .05
+        rough *= min(1, self.above / 60) if calm else 1       # kinder air close to the runway
+        self.r += math.sin(self.t * 2.3) * math.sin(self.t * 3.7 + 1) * rough * 14 * dt
+        self.p += math.sin(self.t * 3.1 + 2) * math.sin(self.t * 1.9) * rough * 9 * dt
+        if self.gust > .5:
+            self.shake = max(self.shake, .10 + .10 * math.sin(self.t * .9))
         self.pos += Vec3(-math.sin(a) * math.cos(b), math.cos(a) * math.cos(b), math.sin(b)) * self.speed * dt
         if plane.folds and not self.gear_mine:
             self.gear_down = self.above < (60 if self.climb < 0 else 30)
@@ -856,7 +904,7 @@ class Game(ShowBase):
         """The warning computer: says what is wrong before it goes wrong."""
         a = math.radians(self.h)
         dx, dy = -math.sin(a) * self.speed, math.cos(a) * self.speed
-        landing = calm and self.p > -14
+        landing = calm and self.p > -17
         danger = False
         if not landing and self.bounce <= 0:
             for s in (.6, 1.2, 1.8, 2.5, 3.2, 4.0):
@@ -1104,7 +1152,7 @@ class Game(ShowBase):
             self.spin_up = max(self.spin_up, 13)
         seat = name == "Passenger"
         plane.show_inside(name == "Cockpit")
-        if hasattr(plane, "airline") and name != "Cockpit":
+        if hasattr(plane, "show_cabin") and name != "Cockpit":
             plane.show_cabin(seat)
         self.cabin.root.show() if seat else self.cabin.root.hide()
         self.inside.root.hide() if seat else self.inside.root.show()
@@ -1203,6 +1251,7 @@ class Game(ShowBase):
             if self.state == "fly":
                 self.mouse_moves(dt)
                 self.fly(dt)
+            self.arms.update(dt)
             self.move_bits(dt)
             self.shake *= max(0, 1 - dt * 2.2)
             for q in self.loose:
@@ -1217,6 +1266,7 @@ class Game(ShowBase):
             volume *= .6
         self.snd[mine].setVolume(volume)
         self.snd[other].setVolume(0)
+        self.snd["rain"].setVolume(0 if self.muted or self.snowing else self.rain * .28)
         self.snd[mine].setPlayRate(.7 + self.power * .8 + self.speed / self.plane.top * .3)
 
     def extras(self, dt):
@@ -1235,14 +1285,82 @@ class Game(ShowBase):
             for x, y, z, r, long in pods:
                 self.puff(Vec3(0, 0, 0), r * 1.7, (1, 1, 1, .42), 4.5, 0, at=self.render.getRelativePoint(plane.root, Point3(x, y - long - 2, z)))
 
+    def _glass(self):
+        """Cracks in the windscreen, for when the nose has been hit."""
+        line, rnd = LineSegs("cracks"), random.Random(5)
+        for cx, cz in ((-.35, .38), (.55, .55)):
+            rays = []
+            for k in range(11):
+                a, r, pts = k * math.tau / 11 + rnd.uniform(-.2, .2), 0, [(cx, cz)]
+                for _ in range(rnd.randint(4, 9)):
+                    r += rnd.uniform(.03, .10)
+                    a += rnd.uniform(-.13, .13)
+                    pts.append((cx + math.cos(a) * r, cz + math.sin(a) * r))
+                rays.append(pts)
+            for k, pts in enumerate(rays):
+                other = rays[(k + 1) % len(rays)]
+                for i, (p, q) in enumerate(zip(pts, pts[1:])):
+                    line.setThickness(max(1, 2.6 - i * .3))
+                    line.setColor(.92, .97, 1, max(.12, .75 - i * .08))
+                    line.moveTo(p[0], 0, p[1])
+                    line.drawTo(q[0], 0, q[1])
+                    if i < len(other) - 1 and rnd.random() < .6:
+                        line.setThickness(1)
+                        line.drawTo(other[i + 1][0], 0, other[i + 1][1])
+        self.cracked = self.aspect2d.attachNewNode(line.create())
+        self.cracked.setTransparency(TransparencyAttrib.MAlpha)
+        self.cracked.setBin("background", 0)
+        self.cracked.hide()
+
+    def storm(self, dt):
+        """Lightning now and then, with the thunder a moment later."""
+        if self.bolt:
+            self.bolt[1] -= dt
+            if self.bolt[0] and self.bolt[1] < 1.1:
+                self.bolt[0].removeNode()
+                self.bolt[0] = None
+            if self.bolt[1] <= 0:
+                self.play("thunder", .9)
+                self.bolt = None
+        if self.gust < .5 or self.bolt:
+            return
+        self.next_bolt -= dt
+        if self.next_bolt > 0:
+            return
+        self.next_bolt, self.flash = random.uniform(5, 13), 1.0
+        a, r = math.radians(self.h) + random.gauss(0, .6), random.uniform(900, 2400)
+        x, y = self.pos.x - math.sin(a) * r, self.pos.y + math.cos(a) * r
+        line, z = LineSegs("lightning"), 720.0
+        line.setThickness(3)
+        line.setColor(.93, .95, 1, 1)
+        line.moveTo(x, y, z)
+        while z > self.world.height(x, y):
+            x, y, z = x + random.gauss(0, 17), y + random.gauss(0, 17), z - random.uniform(16, 42)
+            line.drawTo(x, y, z)
+            if random.random() < .22:
+                bx, by, bz = x, y, z
+                for _ in range(4):
+                    bx, by, bz = bx + random.gauss(0, 26), by + random.gauss(0, 26), bz - random.uniform(12, 30)
+                    line.drawTo(bx, by, bz)
+                line.moveTo(x, y, z)
+        np_ = self.render.attachNewNode(line.create())
+        np_.setShaderOff(5)
+        np_.hide(NO_SHADOW)
+        self.bolt = [np_, 1.35]
+
     def update_scene(self, dt):
         root = self.plane.root
         root.setPos(self.pos)
         root.setHpr(self.h, self.p, self.r)
         self.plane.animate(self.t, dt, self)
         self.airport.update(self.t, dt)
+        self.town.update(self.t, dt)
+        self.storm(dt)
         self.extras(dt)
         self.move_camera(dt)
+        inside = CAMERAS[self.cam_i][0] in ("Cockpit", "Passenger") and self.state != "title" and not self.crashed
+        self.lens.update(inside)
+        self.cracked.show() if inside and self.plane.hurt["nose"] and CAMERAS[self.cam_i][0] == "Cockpit" else self.cracked.hide()
         eye = self.camera.getPos(self.render)
         self.world.sky.setPos(eye)
         self.render.setShaderInput("camPos", eye)
@@ -1267,6 +1385,7 @@ class Game(ShowBase):
         for t in (self.h_speed, self.h_height, self.h_power, self.h_keys):
             t.hide() if inside else t.show()
         self.h_keys.setText("W faster   S slower   F flaps   G wheels   L lights   K air brakes   P autopilot   T time of day   Esc settings")
+        self.arms.signs(name if not self.crashed else "")
         self.h_warn.setText(self.warning if self.t % .5 < .32 else "")
         self.msg_left -= dt
         if self.msg_left <= 0:

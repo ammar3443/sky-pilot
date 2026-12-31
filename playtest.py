@@ -1,9 +1,10 @@
 """Plays the game by itself, without a window or sound.
-   python playtest.py planes 0,1,2   python playtest.py rules (or easy, alarms, pieces, airport, menus)   python playtest.py tour 1"""
+   python playtest.py planes 0,1,2 (or 2/8: the second of eight parts; also pieces and weapons)
+   python playtest.py rules (or easy, alarms, airport, menus, damage, collapse, weather)   python playtest.py tour 737"""
 import math
 import sys
 
-from panda3d.core import Point2, loadPrcFileData
+from panda3d.core import Point2, RenderState, TransformState, loadPrcFileData
 
 import main  # noqa: E402
 
@@ -11,6 +12,18 @@ loadPrcFileData("", "window-type offscreen\naudio-library-name null\nsync-video 
 g = main.Game()
 g.others = False
 seen = set()
+real_step, count = g.step, [0]
+
+
+def step(dt):
+    real_step(dt)
+    count[0] += 1
+    if count[0] % 20 == 0:          # the real game tidies up after every frame
+        TransformState.garbageCollect()
+        RenderState.garbageCollect()
+
+
+g.step = step
 real_say, real_play = g.say, g.play
 
 
@@ -36,6 +49,10 @@ def choose(i):
     g.choose_plane(i)
     g.on_space()
     g.set_camera(0)
+
+
+def who(words):
+    return next(i for i, c in enumerate(main.HANGAR) if words in c.name)
 
 
 def air(x, y, z, h, speed=60, throttle=.7):
@@ -74,7 +91,7 @@ def planes(which):
 
 def rules():
     w = g.world
-    choose(1)
+    choose(who("Boeing 737"))
     # every kind of crash, and the pull up warning before it
     tall = max((s for v in w.solids.values() for s in v if "building" in s[6]), key=lambda s: s[3])
     print("aiming at", [round(k) if isinstance(k, (int, float)) else k for k in tall])
@@ -86,24 +103,145 @@ def rules():
         assert run(40, lambda: g.crashed, **keys), label + ": no crash"
         said = g.h_msg.getText()
         assert "say_pullup" in seen, label + ": no PULL UP warning"
-        run(11)
+        run(16)
         assert not g.crashed and g.ground and g.pos.y == main.START[1], label + ": did not start again"
         print("%-16s %s" % (label, said))
     trees = [s for v in w.solids.values() for s in v if s[6] == "a tree" and s[2] < 40]
     t = trees[len(trees) // 2]
     air(t[0], t[1] - 60, t[2] + 5, 0)
-    assert run(3, lambda: g.crashed), "flew through a tree"
+    run(3)
+    assert g.crashed or any(g.plane.hurt.values()), "flew through a tree"
     print("tree             ", g.h_msg.getText())
-    # taxiing into a building
+    # taxiing into a building gives a bump and damage, and then the plane can back up
     g.reset()
-    g.pos.x, g.pos.y, g.h, g.speed, g.throttle, g.power = 120, 240, -90, 15, .3, .3
-    assert run(8, lambda: g.crashed), "taxied through a hangar"
+    g.pos.x, g.pos.y, g.h, g.speed, g.throttle, g.power = 120, 240, -90, 13, .1, .1
+    assert run(8, lambda: any(g.plane.hurt.values())) and not g.crashed, "taxied through a hangar"
     print("taxiing          ", g.h_msg.getText())
+    run(.5)
+    run(1)
+    x = g.pos.x
+    run(3, s=True)
+    assert g.pos.x < x - 3 and not g.crashed, "cannot back up: %.1f" % (x - g.pos.x)
+    print("backed up %.0f m" % (x - g.pos.x))
+
+
+def damage():
+    """Parts crack, then break off; the plane still flies, and is whole again after a restart."""
+    for i in map(who, ("Boeing 737", "F-15", "An-225", "Wright", "B-17", "B-2", "F-14", "Space Shuttle")):
+        for zone in ("nose", "left", "right", "tail"):
+            choose(i)
+            air(0, 0, 500, 0)
+            whole = g.plane.hit_points()[2 if zone == "right" else 3][0]
+            g.break_part(zone, 1, g.pos)
+            assert g.plane.hurt[zone] == 1 and not g.loose
+            run(1)
+            g.break_part(zone, 2, g.pos)
+            assert g.plane.hurt[zone] == 2 and len(g.loose) == 1
+            if zone in ("left", "right"):
+                assert abs(g.plane.hit_points()[2 if zone == "right" else 3][0]) < abs(whole) * .6 and g.loose[0].pieces, g.plane.name
+            run(4)
+            assert not g.crashed and not g.stalled and g.pos.z > 200, (g.plane.name, zone)
+        g.reset()
+        assert not any(g.plane.hurt.values()) and not g.loose
+        print("breaks bit by bit:", g.plane.name)
+    # the wheels turn on the ground
+    for i in map(who, ("Boeing 737", "Cessna", "F-15", "DC-3")):
+        choose(i)
+        np, r = g.plane.rollers[0]
+        was, turned = np.getP(), 0
+        for _ in range(120):
+            g.fake = {"space": True}
+            g.step(1 / 60)
+            now = np.getP()
+            turned += abs((now - was + 180) % 360 - 180)
+            was = now
+        assert turned > 90, "%s: wheels turned only %.0f degrees" % (g.plane.name, turned)
+        print("wheels turn:", g.plane.name, "%.0f times" % (turned / 360))
+
+
+def collapse():
+    """Buildings of every kind break, fall, stop getting in the way, and can be repaired."""
+    w = g.world
+    before = sorted(s[:7] for v in w.solids.values() for s in v)
+    kinds = {}
+    for v in w.solids.values():
+        for s in v:
+            if s[7]:
+                kinds.setdefault(s[6], s[7])
+    choose(who("Boeing 737"))
+    for name, b in kinds.items():
+        air(0, 3000, 900, 0)
+        w.smash(g, b, main.Vec3(b.x, b.y, (b.z + b.top) / 2), main.Vec3(0, 60, 0), .02)
+        small = b.ruin.hurt
+        run(1)
+        w.smash(g, b, main.Vec3(b.x, b.y, (b.z + b.top) / 2), main.Vec3(0, 60, 0), 3)
+        assert b.ruin.hurt > small
+        g.pos.z = 900
+        run(9)
+        left = float(b.ruin.stand.mean())
+        assert left < (.97 if b.l > 60 else .1), (name, left)
+        for f in b.ruin.falling:
+            assert f[2].z > w.ground(f[2].x, f[2].y) - 3, name
+        print("%-18s %.0f%% still standing" % (name, left * 100))
+    w.mend()
+    assert before == sorted(s[:7] for v in w.solids.values() for s in v), "repair left something behind"
+    assert not w.ruins and all(b.ruin is None for b in kinds.values())
+    print("all repaired")
+
+
+def weapons(which):
+    """Every armed plane fires everything it has; bombs and missiles hit what they are aimed at."""
+    A, n = g.arms, 0
+    for i in which:
+        choose(i)
+        p = g.plane
+        air(0, -3000, 400, 180)
+        run(1.2, a=True, d=True, v=True)
+        assert bool(A.shots) == bool(p.guns), p.name + ": guns"
+        assert bool(A.flying) == bool(p.missile_at or p.bomb_at), p.name + ": missiles or bombs"
+        n += bool(p.guns or p.missile_at or p.bomb_at)
+        run(3)
+        assert not g.crashed and not any(p.hurt.values()), p.name + " hit itself"
+        q = A.targets[0]
+        q.gone = 0
+        if p.missile_at:
+            g.reset()
+            d = q.v.normalized()
+            g.pos, g.h, g.ground, g.speed = q.pos - d * 500, math.degrees(math.atan2(-d.x, d.y)), False, 70
+            run(.1)
+            assert A.lock is q, p.name + ": no lock"
+            run(.2, d=True)
+            assert run(9, lambda: q.gone > 0), p.name + ": the missile missed"
+    print(n, "armed planes ok, score", A.score)
+    if 0 in which:
+        choose(who("B-52"))
+        air(1450, -1500, 200, 0, 75, .6)
+        run(9, v=True)
+        assert g.world.ruins, "bombs did nothing"
+        print("bombs broke", len(g.world.ruins), "houses")
+        g.reset()
+        assert not A.flying and not A.shots
+        g.world.mend()
+
+
+def weather():
+    choose(who("Boeing 737"))
+    for k, name in enumerate(main.WEATHER):
+        g.weather = k
+        air(0, 0, 500, 0)
+        seen.clear()
+        run(22)
+        assert not g.crashed and not g.stalled, name
+        assert abs(g.rain - name[2]) < .05 and ("thunder" in seen) == bool(name[4]), (name, g.rain, seen)
+        # and landing in it
+        air(0, -1500, 110, 0, 50, 0)
+        assert run(70, lambda: g.ground or g.crashed, down=True) and not g.crashed, name
+        print("weather ok:", name[0])
 
 
 def easy():
     w = g.world
-    choose(1)
+    choose(who("Boeing 737"))
     # crashes off: bounce for ever, never stuck under the ground
     g.on_crashes()
     for start in ((-1750, 300, 250, 0), (1650, -300, 60, 0), (0, -3600, 200, 180)):
@@ -118,7 +256,7 @@ def easy():
 
 
 def alarms():
-    choose(1)
+    choose(who("Boeing 737"))
     # stall and recovery
     air(0, -2500, 700, 0, 50, 0)
     seen.clear()
@@ -135,7 +273,7 @@ def alarms():
     run(12)
     assert not [s for s in seen if s.startswith("say_")], seen
     # the edge of the world
-    for i in (1, 15):
+    for i in (who("Boeing 737"), who("SR-71")):
         choose(i)
         air(4000, 0, 500, -90, g.plane.top, 1)
         far = 0
@@ -148,14 +286,14 @@ def alarms():
     # flaps shorten the take-off
     runs = []
     for flaps in (0, 3):
-        choose(1)
+        choose(who("Boeing 737"))
         g.flaps = flaps
         run(25, lambda: not g.ground, space=True, up=True)
         runs.append(g.pos.y - main.START[1])
     assert runs[1] < runs[0], runs
     print("take-off run: no flaps %.0f m, full flaps %.0f m" % tuple(runs))
     # each cockpit: every control can be seen, and works when it is pointed at
-    for i in (0, 1, 10, 18, 19):
+    for i in map(who, ("Cessna", "Boeing 737", "F-22", "Spitfire", "Stunt", "B-17", "Piper", "Eurofighter", "Space Shuttle")):
         choose(i)
         air(0, 0, 500, 0)
         g.set_camera(1)
@@ -195,9 +333,10 @@ def tour(i):
     print(g.plane.name, "flew the tour twice in %.1f minutes" % (n / 3600))
 
 
-def pieces():
+def pieces(which):
     """Every plane breaks into parts, on land and in the sea, and its wheels fold and unfold."""
-    for i, kind in enumerate(main.HANGAR):
+    for i in which:
+        kind = main.HANGAR[i]
         choose(i)
         for start in ((700, -200, 60, 0), (0, -3600, 60, 180)):
             air(*start)
@@ -223,7 +362,7 @@ def pieces():
 def airport():
     """Other planes wait while the runway is busy, never touch each other, and can be crashed into."""
     g.others = True
-    choose(7)
+    choose(who("A380"))
     A, off = g.airport, 0
     fake_steps = 30 * 60 * 5
 
@@ -267,15 +406,15 @@ def airport():
 
 
 def menus():
-    choose(1)
+    choose(who("Boeing 737"))
     for i in range(len(main.CAMERAS)):
         g.set_camera(i)
         run(.3)
         assert g.cam_i == i
-    choose(10)
+    choose(who("F-22"))
     g.set_camera(9)
     assert g.cam_i != 9
-    choose(1)
+    choose(who("Boeing 737"))
     g.set_camera(9)
     run(.2)
     g.on_escape()
@@ -307,10 +446,20 @@ def menus():
 
 
 job = sys.argv[1]
-if job == "planes":
-    planes(int(k) for k in sys.argv[2].split(","))
+
+
+def some():
+    """Plane numbers: a list with commas, or 2/8 for the second of eight equal parts."""
+    if "/" in sys.argv[2]:
+        k, n = map(int, sys.argv[2].split("/"))
+        return list(range(k - 1, len(main.HANGAR), n))
+    return [int(k) for k in sys.argv[2].split(",")]
+
+
+if job in ("planes", "pieces", "weapons"):
+    {"planes": planes, "pieces": pieces, "weapons": weapons}[job](some())
 elif job != "tour":
-    {"rules": rules, "easy": easy, "alarms": alarms, "pieces": pieces, "airport": airport, "menus": menus}[job]()
+    {"rules": rules, "easy": easy, "alarms": alarms, "airport": airport, "menus": menus, "damage": damage, "collapse": collapse, "weather": weather}[job]()
 else:
-    tour(int(sys.argv[2]))
+    tour(who(sys.argv[2]))
 print("ALL GOOD:", *sys.argv[1:])

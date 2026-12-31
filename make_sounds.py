@@ -86,4 +86,34 @@ for i in range(int(RATE * .9)):        # metal that bends and tears
     t = i / RATE
     bend.append((sum(math.sin(6.283 * f * (1 - .12 * t) * t + 3 * math.sin(31 * t)) for f in (212, 347, 581, 913)) * .16 + rnd.uniform(-1, 1) * .5 * math.exp(-14 * t)) * math.exp(-4.2 * t))
 save("crunch.wav", bend)
+drops = [rnd.uniform(-1, 1) for _ in range(RATE * 2)]
+soft, rain = 0.0, []
+for s in drops:
+    soft += (s - soft) * .45
+    rain.append(soft * .42 + (rnd.uniform(-.5, .5) if rnd.random() < .004 else 0))
+save("rain.wav", rain)
+roll, thunder = 0.0, []
+for i in range(int(RATE * 4.5)):
+    t = i / RATE
+    roll += (rnd.uniform(-1, 1) - roll) * .03
+    thunder.append(roll * 5 * (math.exp(-1.1 * t) + .5 * math.exp(-3 * abs(t - 1.3)) + .4 * math.exp(-4 * abs(t - 2.2))) + rnd.uniform(-1, 1) * .5 * math.exp(-12 * t))
+save("thunder.wav", thunder)
+gun, low = [], 0.0
+for i in range(int(RATE * 1.6)):
+    k = (i / RATE * 22) % 1
+    low += (rnd.uniform(-1, 1) - low) * .35
+    gun.append((low * 1.2 + rnd.uniform(-1, 1) * .25) * math.exp(-7 * k) * .8)
+save("gun.wav", gun)
+low, hiss = 0.0, []
+for i in range(int(RATE * 1.8)):
+    t = i / RATE
+    low += (rnd.uniform(-1, 1) - low) * (.10 + .3 * math.exp(-3 * t))
+    hiss.append(low * 1.5 * min(1, t * 14) * math.exp(-1.7 * t))
+save("missile.wav", hiss)
+low, bang = 0.0, []
+for i in range(int(RATE * 2.2)):
+    t = i / RATE
+    low += (rnd.uniform(-1, 1) - low) * .045
+    bang.append(low * 4.6 * math.exp(-2.0 * t) + rnd.uniform(-1, 1) * .6 * math.exp(-22 * t))
+save("boom.wav", bang)
 print("sounds written")

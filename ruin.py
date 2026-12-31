@@ -7,7 +7,7 @@ from panda3d.core import LMatrix4f, LQuaternionf, Point3, Vec3, Vec4
 
 from shapes import MATT, Mesh, from_arrays, hexcol
 
-DUST = (.60, .56, .50)
+DUST = (.80, .75, .67)
 BIG = {"the terminal"}
 
 
@@ -27,19 +27,24 @@ def cut(v, n, c, axis, at):
     d = v[:, :, axis] - at
     low, high = (d <= 1e-4).all(1), (d >= -1e-4).all(1) & ~(d <= 1e-4).all(1)
     halves = [[(v[k], n[k], c[k])] for k in (low, high)]
-    for i in np.nonzero(~low & ~high)[0]:
-        for half, sign in zip(halves, (-1, 1)):
-            p, q, r = [], [], []
-            for a in range(3):
-                b = (a + 1) % 3
-                da, db = d[i, a] * sign, d[i, b] * sign
-                if da >= 0:
-                    p.append(v[i, a]), q.append(n[i, a]), r.append(c[i, a])
-                if da * db < 0:
-                    t = da / (da - db)
-                    p.append(v[i, a] + (v[i, b] - v[i, a]) * t), q.append(n[i, a] + (n[i, b] - n[i, a]) * t), r.append(c[i, a])
-            for k in range(1, len(p) - 1):
-                half.append((np.array([[p[0], p[k], p[k + 1]]]), np.array([[q[0], q[k], q[k + 1]]]), np.array([[r[0], r[k], r[k + 1]]])))
+    i = np.nonzero(~low & ~high)[0]
+    if len(i):                      # one corner is on one side and two are on the other: that gives three smaller triangles
+        up = d[i] > 0
+        one = up.sum(1) == 1
+        alone = np.where(one, up.argmax(1), (~up).argmax(1))
+        turn = (alone[:, None] + np.arange(3)) % 3
+        rows = i[:, None]
+        dd, vv, nn, cc = d[rows, turn], v[rows, turn], n[rows, turn], c[rows, turn]
+        t = (dd[:, :1] / (dd[:, :1] - dd[:, 1:]))[:, :, None]
+        pv, pn = vv[:, :1] + (vv[:, 1:] - vv[:, :1]) * t, nn[:, :1] + (nn[:, 1:] - nn[:, :1]) * t
+
+        def corners(own, cutting):
+            return np.stack([own[:, 0], cutting[:, 0], cutting[:, 1]], 1), np.concatenate([
+                np.stack([cutting[:, 0], own[:, 1], own[:, 2]], 1), np.stack([cutting[:, 0], own[:, 2], cutting[:, 1]], 1)])
+        (v1, v2), (n1, n2), (c1, c2) = corners(vv, pv), corners(nn, pn), corners(cc, cc[:, 1:])
+        two = np.concatenate([one, one])
+        halves[1] += [(v1[one], n1[one], c1[one]), (v2[~two], n2[~two], c2[~two])]
+        halves[0] += [(v1[~one], n1[~one], c1[~one]), (v2[two], n2[two], c2[two])]
     return [tuple(np.concatenate([h[k] for h in half]) for k in range(3)) for half in halves]
 
 
@@ -64,7 +69,7 @@ class Ruin:
         rnd = random.Random(int(b.x * 7 + b.y))
         nx, ny, nz = self.n
         self.stand = np.ones(self.n, bool)
-        self.cells = {}
+        self.cells, self.forms = {}, None
         floors = 0 if b.name in ("a hangar", "a fuel tank") else 1
         for k in range(nz):
             if k < nz - 1:
@@ -133,9 +138,20 @@ class Ruin:
 
     def _block(self, tris, i, j, k, rnd, floors, house):
         """The piece of wall, with broken floors and pillars behind it."""
+        if self.forms is None:          # five kinds of broken inside, used again and again
+            self.forms = [self._inside(rnd, floors, house) for _ in range(5)]
+        v, n, c = tris
+        arrays = [(v.reshape(-1, 3), n.reshape(-1, 3), c.reshape(-1, 4))]
+        form = self.forms[rnd.randrange(5)]
+        if form:
+            arrays.append((form[0] + (self.low + self.size * (i, j, k)).astype(np.float32), form[1], form[2]))
+        if not sum(len(q[0]) for q in arrays):
+            return None
+        return tuple(np.concatenate([q[s] for q in arrays]) for s in range(3))
+
+    def _inside(self, rnd, floors, house):
         m = Mesh()
-        lo = self.low + self.size * (i, j, k)
-        hi = lo + self.size
+        lo, hi = np.zeros(3), self.size
         grey, dark = hexcol("8f8a82", MATT), hexcol("6a655e", MATT)
         if floors:
             many = max(1, round(self.size[2] / 3.5))
@@ -152,13 +168,12 @@ class Ruin:
                 for _ in range(4):          # bent steel rods sticking out
                     x, y, z = rnd.choice((lo[0], hi[0])), rnd.uniform(lo[1], hi[1]), lo[2] + .4
                     m.bar((x, y, z), (x + rnd.uniform(-1, 1) * .8, y + rnd.uniform(-1, 1), z + rnd.uniform(.3, 1.4)), .07, .07, hexcol("5a3b28", MATT))
-        v, n, c = tris
-        arrays = [(v.reshape(-1, 3), n.reshape(-1, 3), c.reshape(-1, 4))]
         if m.count:
-            arrays.append(m.arrays())
-        if not sum(len(q[0]) for q in arrays):
-            return None
-        return tuple(np.concatenate([q[s] for q in arrays]) for s in range(3))
+            q = np.array(m.v, np.float32).reshape(-1, 3, 3)
+            flat = np.cross(q[:, 1] - q[:, 0], q[:, 2] - q[:, 0])
+            flat /= np.maximum(np.linalg.norm(flat, axis=1), 1e-9)[:, None]
+            return q.reshape(-1, 3), np.repeat(flat, 3, 0), np.array(m.c, np.uint8)
+        return None
 
     def _rebuild(self):
         """All blocks that still stand are drawn as one."""
@@ -291,7 +306,7 @@ class Ruin:
         for _ in range(many):
             v = Vec3(random.gauss(0, 1), random.gauss(0, 1), abs(random.gauss(0, .35))) * size * .8
             k = random.uniform(.85, 1.1)
-            self.g.puff(v + Vec3(0, 0, up), size * random.uniform(.6, 1.1), (DUST[0] * k, DUST[1] * k, DUST[2] * k, .55), random.uniform(2.6, 5), 0,
+            self.g.puff(v + Vec3(0, 0, up), size * random.uniform(.6, 1.1), (DUST[0] * k, DUST[1] * k, DUST[2] * k, .80), random.uniform(3.5, 7), -.25,
                         at=Vec3(*p) + Vec3(random.gauss(0, .4), random.gauss(0, .4), random.gauss(0, .3)) * size)
 
     def busy(self):
@@ -369,6 +384,14 @@ class Ruin:
                 else:
                     f[8] = True
             self._place(f)
+        moving = sum(1 for f in self.falling if not f[8] and f[7] <= 0)
+        if moving > 3 and random.random() < dt * 22:        # a cloud of dust rolls out along the streets
+            a, r = random.uniform(0, math.tau), max(b.w, min(b.l, 40)) * random.uniform(.6, 1.1)
+            size = float(self.size.max()) * random.uniform(.9, 1.6)
+            x, y = (b.x, b.y) if b.name not in BIG else (self.falling[-1][2].x, self.falling[-1][2].y)
+            out = Vec3(math.cos(a), math.sin(a), 0)
+            k = random.uniform(.85, 1.1)
+            self.g.puff(out * 15 + Vec3(0, 0, 1.5), size, (DUST[0] * k, DUST[1] * k, DUST[2] * k, .75), random.uniform(5, 9), -.1, at=Vec3(x, y, b.z + size * .5) + out * r)
         if landed > 2 and self.noise <= 0:
             self.noise = .22
             self.g.shake = max(self.g.shake, min(1.0, landed * .08))

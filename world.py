@@ -83,7 +83,7 @@ class World:
             b.ruin = Ruin(game, b)
             self.ruins.append(b.ruin)
         b.ruin.hit(spot, go, energy)
-        while len(self.ruins) > 6:          # only so many broken buildings at once
+        while len(self.ruins) > 10:          # only so many broken buildings at once
             self.ruins.pop(0).put_back()
 
     def mend(self):
@@ -170,7 +170,7 @@ class World:
         m, plain, z = Mesh(), Mesh(), GROUND
         white, steel = hexcol("d9dcdf"), hexcol("9aa3ad", METAL)
         # terminal: long glass front, curved roof and bridges to the planes
-        m.box(196, -120, z + 6, 40, 330, 12, hexcol("c3c8cc"))
+        m.box(196, -120, z + 6, 40, 330, 12, hexcol("c3c8cc", 254))
         self.building(196, -120, z, z + 19, 24, 166, "the terminal", (25, 172))
         for k in range(22):
             y0, y1 = -290 + k * 15.45, -290 + (k + 1) * 15.45
@@ -249,7 +249,7 @@ class World:
                         y = by + (b - (split - 1) / 2) * room
                         w1, w2 = w * rnd.uniform(.7, .98), w * rnd.uniform(.7, .98)
                         tall = 14 + rnd.random() ** 1.6 * 45 + centre * rnd.uniform(25, 150)
-                        m, colour = mesh(x, y), rnd.choice(walls)
+                        m, colour = mesh(x, y), rnd.choice(walls)[:3] + (254,)
                         m.box(x, y, z + tall / 2 - 1, w1 * 2, w2 * 2, tall + 2, colour)
                         b = self.building(x, y, z, z + tall, w1, w2)
                         top = z + tall

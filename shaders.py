@@ -5,7 +5,7 @@ from layout import CITY, FLOODS, SIZE, TOWNS
 
 COMMON = """
 const float SIZE = %f;
-uniform vec3 sunDir, sunCol, ambCol, skyLow, skyMid, skyTop, skyGlow; uniform float night, fog;
+uniform vec3 sunDir, sunCol, ambCol, skyLow, skyMid, skyTop, skyGlow; uniform float night, fog, wet, snow, flex;
 #define SUN sunDir
 #define SUNLIGHT sunCol
 vec3 sky(vec3 d) {
@@ -82,7 +82,7 @@ vec3 lit(vec3 base, vec3 n, vec3 v, float gloss, float metal, float sun, float a
 # Damage. harm: how badly the nose, left wing, right wing and tail are cracked (0 to 1). cuts: where they are broken off.
 # frame: half the length, half the wingspan, body radius, cracks everywhere. bodyMat turns a place in the world into a place on the plane.
 HURT = """
-uniform mat4 bodyMat; uniform vec4 harm, cuts, frame;
+uniform mat4 bodyMat; uniform vec4 harm, cuts, frame; @F@
 vec3 bend(vec3 b) {         // the nose crumples, a cracked wing hangs down, the tail leans over
     vec3 d = vec3(0.0);
     float k = smoothstep(frame.x * .60, frame.x, b.y) * harm.x, j = sin(b.x * 6.1 / frame.z + b.z * 4.3) * .5 + sin(b.y * 5.7 + b.z * 7.1 / frame.z) * .5;
@@ -90,6 +90,8 @@ vec3 bend(vec3 b) {         // the nose crumples, a cracked wing hangs down, the
     d.xz += k * frame.z * .22 * vec2(sin(b.y * 4.0 + b.z * 5.0), sin(b.y * 5.0 + b.x * 6.0) - .6);
     float t = max(abs(b.x) / frame.y - .5, 0.0);
     d.z -= t * frame.y * .34 * (b.x < 0.0 ? harm.y : harm.z);
+    float w = max(abs(b.x) - frame.z, 0.0) / frame.y;
+    d.z += w * w * flex;        // wings bend up when they carry the plane
     d.x += smoothstep(-frame.x * .55, -frame.x, b.y) * harm.w * max(b.z, 0.0) * .16;
     return d;
 }
@@ -98,7 +100,7 @@ vec3 bend(vec3 b) {         // the nose crumples, a cracked wing hangs down, the
 THING_V = """#version 150
 uniform mat4 p3d_ModelViewProjectionMatrix, p3d_ModelMatrix;
 uniform vec4 look; uniform float time;
-""" + HURT + """in vec4 p3d_Vertex; in vec3 p3d_Normal; in vec4 p3d_Color;
+""" + HURT.replace("@F@", "uniform float flex;") + """in vec4 p3d_Vertex; in vec3 p3d_Normal; in vec4 p3d_Color;
 out vec3 wp, lp, wn, ln, bp; out vec4 col;
 void main() {
     gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
@@ -127,21 +129,21 @@ float torn(vec3 b) {        // how far this spot is from a broken edge; below 0 
 SHADE_V = """#version 150
 uniform mat4 p3d_ModelViewProjectionMatrix, p3d_ModelMatrix;
 in vec4 p3d_Vertex; out vec3 bp;
-""" + HURT + """
+""" + HURT.replace("@F@", "uniform float flex;") + """
 void main() {
     bp = vec3(0.0); vec3 d = vec3(0.0);
     if (frame.x > 0.0) { bp = (bodyMat * p3d_ModelMatrix * p3d_Vertex).xyz; d = bend(bp); }
     gl_Position = p3d_ModelViewProjectionMatrix * vec4(p3d_Vertex.xyz + d, 1.0);
 }"""
 SHADE_F = """#version 150
-""" + HURT + TORN + """
+""" + HURT.replace("@F@", "uniform float flex;") + TORN + """
 in vec3 bp; out vec4 color;
 void main() { if (frame.x > 0.0 && torn(bp) < 0.0) discard; color = vec4(1.0); }"""
 
 # look.x: 0 plain, 1 aircraft skin, 2 buildings, 3 glowing, 4 writing, 5 tail picture, 6 airliner body, 7 trees,
 # 8 pieces of a broken building (like 2, but the windows stay on the piece when it moves)
 THING_F = """#version 150
-""" + COMMON + HAZE + SHADOW + HURT + TORN + """
+""" + COMMON + HAZE + SHADOW + HURT.replace("@F@", "") + TORN + """
 uniform vec4 look, box, p3d_ColorScale, wound0, wound1, wound2; uniform vec3 belly;
 uniform sampler2D decalTex;
 in vec3 wp, lp, wn, ln, bp; in vec4 col; out vec4 color;
@@ -206,16 +208,28 @@ void main() {
             }
             if (broke > 0.0) {
                 vec2 q = flat2(op, on);
-                line = max(1.0 - smoothstep(.0, .035 + .09 * broke, cracks(q * .21)), (1.0 - smoothstep(.0, .06 * broke, cracks(q * .63 + 9.0))) * step(.35, broke));
+                line = max(1.0 - smoothstep(.0, .035 + .09 * broke, cracks(q * .16)), (1.0 - smoothstep(.0, .05 * broke, cracks(q * .5 + 9.0))) * step(.35, broke));
             }
             if (a < 252.0 && abs(on.z) < .5) base *= .45 + .75 * t.b;
         }
         base *= .86 + .28 * t.r;
         if (abs(on.z) < .3 && a > 252.0) {
             float u = dot(op.xy, vec2(-on.y, on.x)), z = op.z - 14.0;
-            vec2 g = vec2(u / 3.1, z / 3.5), f = fract(g), px = fwidth(g);
-            vec2 q = smoothstep(vec2(.16, .22) - px, vec2(.16, .22) + px, f) * (1.0 - smoothstep(vec2(.84, .86) - px, vec2(.84, .86) + px, f));
+            float style = a > 254.5 ? 0.0 : floor(cell(floor(col.rg * 255.0 + .5)) * 4.0);     // four kinds of front
+            vec2 g = vec2(u / 3.1, z / 3.5), lo = vec2(.16, .22), hi = vec2(.84, .86);
+            if (style > .5) { lo = vec2(-1.0, .30); hi = vec2(2.0, .88); }                  // long bands of glass
+            if (style > 1.5) { g.x = u / 1.6; lo = vec2(.05, .05); hi = vec2(.95, .97); }     // all glass
+            if (style > 2.5) { g.x = u / 2.4; lo = vec2(.27, -1.0); hi = vec2(.73, 2.0); }   // tall stripes
+            vec2 f = fract(g), px = fwidth(g);
+            vec2 q = smoothstep(lo - px, lo + px, f) * (1.0 - smoothstep(hi - px, hi + px, f));
+            if (a < 254.5 && z < 4.6) {             // shops along the street
+                g = vec2(u / 6.2, 0.0); f = vec2(fract(g.x), z / 4.6); px = fwidth(vec2(u / 6.2, z / 4.6));
+                q = vec2(smoothstep(.06, .08, f.x) * (1.0 - smoothstep(.92, .94, f.x)), smoothstep(.06, .08, f.y) * (1.0 - smoothstep(.66, .68, f.y)));
+                float s = cell(vec2(floor(g.x), floor(op.x * .02) + floor(op.y * .02)));
+                if (f.y > .70 && f.y < .90) base = linear(mix(vec3(.42, .40, .37), .40 + .35 * cos(6.283 * (s + vec3(0.0, .33, .67))), .32)) * .75;
+            } else if (style > 1.5 && a < 254.5) base *= fract(z / 3.5) < .05 ? .5 : 1.0;
             float win = q.x * q.y * step(0.0, z);
+            win *= 1.0;
             float near = 1.0 - smoothstep(.25, .7, max(px.x, px.y));
             win = mix(.42, win, near);
             float room = cell(floor(g));
@@ -243,18 +257,20 @@ void main() {
         float far = abs(bp.x) / frame.y - .55;
         float c = max(frame.w, max(harm.x * smoothstep(frame.x * .30, frame.x * .75, bp.y), harm.w * smoothstep(-frame.x * .35, -frame.x * .7, bp.y)));
         c = max(c, (bp.x < 0.0 ? harm.y : harm.z) * exp(-far * far * 22.0));
-        float s = 1.5 / clamp(frame.z, .8, 2.6);
+        float s = .95 / clamp(frame.z, .7, 2.6);
         if (c > .02) {
             vec2 q = flat2(bp, m) * s;
             float grime = texture(noiseTex, bp.yz * .16 + bp.x * .11).r;
-            float line = max(1.0 - smoothstep(.0, .02 + .10 * c, cracks(q)), (1.0 - smoothstep(.0, .09 * c, cracks(q * 2.6 + 4.0))) * step(.45, c));
-            base *= (1.0 - .95 * line * min(1.0, c * 3.0)) * (1.0 - c * .7 * smoothstep(.35, .7, grime));
+            float line = max(1.0 - smoothstep(.0, .015 + .05 * c, cracks(q)), (1.0 - smoothstep(.0, .045 * c, cracks(q * 2.3 + 4.0))) * smoothstep(.5, .9, c) * .8);
+            base *= (1.0 - .95 * line * min(1.0, c * 3.0)) * (1.0 - c * .55 * smoothstep(.45, .8, grime));
             gloss *= 1.0 - .6 * c;
         }
         float burnt = exp(-edge * 2.2);         // torn metal at the broken edge
         base = mix(base, vec3(.045, .042, .04) * (.5 + 1.5 * texture(noiseTex, bp.xz * .8 + bp.y).b), burnt);
         if (!gl_FrontFacing) { base = vec3(.05, .052, .055); gloss = .2; metal = 0.0; }
     }
+    if (kind != 7) gloss = mix(gloss, max(gloss, .75), wet * max(n.z, 0.0));
+    if (snow > .01 && look.x > 1.5 && look.x < 9.0 && kind != 4 && kind != 5 && kind != 6) base = mix(base, vec3(.80, .84, .90), snow * smoothstep(.35, .7, n.z + (texture(noiseTex, wp.xy * .2).r - .5) * .4) * (kind == 7 ? .8 : .95));
     float sun = shade(wp, normalize(wn));
     if (look.z > .5 && a > 225.0 && a < 252.0) glow += vec3(1.0, .74, .42) * .8 * night;     // cabin lights
     color = vec4(film(haze(lit(base, n, v, gloss, metal, sun, ao) + glow, wp)), alpha);
@@ -287,11 +303,19 @@ void main() {
     base *= mix(k, .45 + 1.1 * q.a, steep * .8);
     n = normalize(n + vec3((b.rg - .5) * .5 * middle + (c.gb - .5) * .6 * nearby, 0.0) * (1.0 - grey * .8)
               + vec3((q.ra - .5) * 1.3, 0.0) * steep);
-    float snow = smoothstep(.55, .75, base.b);
-    float wet = 1.0 - smoothstep(.2, 2.4, wp.z);
-    base *= 1.0 - .45 * wet;
+    float white = smoothstep(.55, .75, base.b);
+    float beach = 1.0 - smoothstep(.2, 2.4, wp.z);
+    base *= 1.0 - .45 * beach;
+    if (nearby > .02) {         // blades of grass, seen from close by
+        vec2 w1 = mat2(.80, .60, -.60, .80) * wp.xy, w2 = mat2(.36, -.93, .93, .36) * wp.xy;
+        vec4 e = texture(noiseTex, w1 * .83), h = texture(noiseTex, w2 * .31);
+        base *= 1.0 + ((e.r + h.g - 1.0) * .9 + (e.b - .5) * .5) * smoothstep(.02, .6, nearby) * (1.0 - grey);
+    }
+    base = mix(base, vec3(.78, .83, .90) * (.85 + .3 * a.r), snow * smoothstep(.70, .90, n.z + (b.r - .5) * .3) * smoothstep(1.0, 4.0, wp.z) * (1.0 - .6 * grey));
+    base *= 1.0 - .28 * wet;
+    float puddle = wet * smoothstep(.56, .70, a.g + (b.b - .5) * .3) * smoothstep(.97, .995, n.z);
     float town = 0.0; @T@
-    vec3 c2 = lit(base, n, v, .10 + snow * .35 + wet * .4, 0.0, shade(wp, vec3(0, 0, 1)), r.a);
+    vec3 c2 = lit(base, n, v, .10 + white * .35 + beach * .4 + wet * .18 + puddle * .5, 0.0, shade(wp, vec3(0, 0, 1)), r.a);
     c2 += vec3(1.0, .58, .24) * night * town * (.05 + .28 * grey) * (.5 + b.r);
     color = vec4(film(haze(c2, wp)), 1.0);
 }""".replace("@T@", " ".join("town += exp(-pow(length(wp.xy - vec2(%.1f, %.1f)) / %.1f, 6.0));" % t for t in [CITY] + TOWNS))
@@ -314,8 +338,11 @@ void main() {
         base *= 1.0 - .35 * l * (1.0 - smoothstep(.05, .5, max(px.x, px.y)));
     }
     base *= .86 + .28 * c.b;
-    vec3 n = normalize(vec3((c.rg - .5) * .12, 1.0));
-    color = vec4(film(haze(lit(base, n, v, .22, 0.0, shade(wp, vec3(0, 0, 1)), 1.0), wp)), 1.0);
+    float pool = wet * (.45 + .55 * smoothstep(.42, .62, b.g + (c.r - .5) * .1));
+    base *= 1.0 - .45 * wet;
+    base = mix(base, vec3(.78, .83, .90), snow * (.18 + .55 * smoothstep(.40, .72, texture(noiseTex, wp.xy * vec2(.0071, .0023)).g + (c.b - .5) * .35)));
+    vec3 n = normalize(vec3((c.rg - .5) * .12 * (1.0 - pool * .85), 1.0));
+    color = vec4(film(haze(lit(base, n, v, .22 + .74 * pool, 0.0, shade(wp, vec3(0, 0, 1)), 1.0), wp)), 1.0);
 }"""
 
 SEA_F = """#version 150

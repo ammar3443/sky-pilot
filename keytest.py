@@ -71,7 +71,9 @@ assert g.plane.name == "Boeing 737"
 tap(0x27); assert g.plane.name == "Airbus A320", g.plane.name
 was = g.paint
 tap(0x26); assert g.paint != was
-tap(0x25); assert g.plane_i == 1
+tap(0x25); assert g.plane.name == "Boeing 737"
+tap(0x09); assert g.plane.group == "Private jet", g.plane.group
+g.choose_plane(main.FIRST)
 tap(ord("X")); assert not g.crashes
 tap(ord("X")); assert g.crashes
 tap(0x20); assert g.state == "fly"

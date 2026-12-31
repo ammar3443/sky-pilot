@@ -55,11 +55,13 @@ class Plane:
     span, length, sweep, reach = 5.5, 8, .8, 0
     eye = (0, 0, 1)
     cockpit = "cabin"
+    airline = None                          # airliners carry passengers
     sound = "engine"
     folds = True                            # do the wheels fold away?
     spots = {}                              # camera name: (where it sits, what it looks at)
     hide_all = True                         # hide the whole outside when looking from the cockpit
     seams = 1.35
+    guns, missile_at, bomb_at, bomb_gap = (), (), (), .5       # where the weapons are; most planes have none
 
     def __init__(self, parent, tex):
         self.tex = tex
@@ -85,6 +87,8 @@ class Plane:
                 mesh.node(where, "body")
         self.set_paint(self.first_paint())
         self.high = self.root.getTightBounds()[1].z     # top of the tail
+        self.bent = 0.0
+        self.show_harm()
 
     # ---------- colours ----------
 
@@ -386,6 +390,9 @@ class Plane:
     def set_harm(self, zone, level):
         self.hurt[zone] = level
         self.root.setTwoSided(True)             # you can look into the broken end
+        self.show_harm()
+
+    def show_harm(self):
         self.root.setShaderInput("harm", tuple((0, .62, 1)[min(2, self.hurt[k])] for k in ZONES))
         self.root.setShaderInput("cuts", self.edges())
         self.root.setShaderInput("frame", (self.length / 2, self.span, getattr(self, "R", self.length * .05), 0))
@@ -394,8 +401,7 @@ class Plane:
         if any(self.hurt.values()):
             self.hurt = dict.fromkeys(ZONES, 0)
             self.root.clearTwoSided()
-            for name in ("harm", "cuts", "frame", "bodyMat"):
-                self.root.clearShaderInput(name)
+            self.show_harm()
 
     # ---------- every frame ----------
 
@@ -427,8 +433,11 @@ class Plane:
         if self.gear_up < .97 or not self.folds:
             for np, r in self.rollers:
                 np.setP((np.getP() - math.degrees(self.turning * dt / r)) % 360)
-        if any(self.hurt.values()):
-            self.root.setShaderInput("bodyMat", self.root.getTop().getMat(self.root))
+        load = getattr(s, "load", 0 if s.ground else 1)
+        goal = (load * .115 + .012 * math.sin(t * 5.3) * (s.speed > 20)) * self.span if self.span > 8 else 0
+        self.bent += (goal - self.bent) * min(1, dt * 2.5)
+        self.root.setShaderInput("flex", self.bent)
+        self.root.setShaderInput("bodyMat", self.root.getTop().getMat(self.root))
         ease = min(1, dt * 7)
         goals = {"left": s.steer * 22 + s.flaps * 2, "right": -s.steer * 22 + s.flaps * 2, "up": -s.lift * 22,
                  "rudder": s.steer * 20, "flap": s.flaps * 13, "spoiler": -48 * s.spoil}
