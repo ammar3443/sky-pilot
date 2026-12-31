@@ -41,6 +41,18 @@ uniform sampler2D reliefTex;
 uniform vec3 lampPos, lampDir; uniform float lampOn, hillOn; uniform vec4 fire;
 const vec2 FLOODS[999] = vec2[999](@@);
 vec3 extra = vec3(0.0);
+uniform vec3 cloudy;                // how far the clouds have drifted, and how dark their shadows are
+float dice(vec2 p) { p = fract(p * vec2(.1031, .1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+float lump(vec2 p) {
+    vec2 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(dice(i), dice(i + vec2(1, 0)), f.x), mix(dice(i + vec2(0, 1)), dice(i + vec2(1, 1)), f.x), f.y);
+}
+float under(vec3 wp) {              // the shadows of clouds that slide over the land
+    if (cloudy.z < .01 || wp.z > 600.0) return 1.0;
+    vec2 p = (wp.xy + SUN.xy / max(SUN.z, .25) * (650.0 - wp.z) + cloudy.xy) / 620.0;
+    float n = lump(p) * .58 + lump(p * 2.3 + 7.0) * .28 + lump(p * 5.9 + 3.0) * .14;
+    return 1.0 - cloudy.z * smoothstep(.50, .66, n);
+}
 void lamps(vec3 wp, vec3 n) {       // landing lights, burning wrecks and the floodlights at the airport
     vec3 l = wp - lampPos; float d = length(l); l /= max(d, .01);
     extra = vec3(1.0, .95, .85) * lampOn * smoothstep(.86, .985, dot(l, lampDir)) * (.25 + .75 * max(dot(n, -l), 0.0)) * 3.2 / (1.0 + d * d * .0006);
@@ -53,7 +65,7 @@ void lamps(vec3 wp, vec3 n) {       // landing lights, burning wrecks and the fl
 }
 float shade(vec3 wp, vec3 n) {
     lamps(wp, n);
-    float hill = mix(1.0, texture(reliefTex, wp.xy / SIZE + .5).b, hillOn);
+    float hill = mix(1.0, texture(reliefTex, wp.xy / SIZE + .5).b, hillOn) * under(wp);
     if (shadowOn < .5) return hill;
     vec3 p = (shadowMat * vec4(wp + n * .14, 1.0)).xyz * .5 + .5;
     vec2 e = abs(p.xy - .5);
@@ -193,6 +205,19 @@ void main() {
         if (abs(m.z) > .75) s = max(s, seam(lp.x, look.y * 1.3, .008));
         else if (abs(m.x) > .5) s = max(s, seam(lp.z + .37, look.y * .9, .008));
         base *= 1.0 - s * .42;
+        vec2 sheet = abs(m.z) > .75 ? lp.xy / vec2(look.y * 1.3, look.y) : vec2(lp.z + .37, lp.y) / vec2(look.y * .9, look.y);
+        vec2 at = fract(sheet), wide = vec2(look.y); float one = cell(floor(sheet) + 3.0);
+        base *= .955 + .09 * one;           // every sheet of metal is a little different
+        gloss *= .95 + .08 * one;
+        vec2 e = min(at, 1.0 - at) * wide, run = (abs(m.z) > .75 ? lp.xy : lp.zy) / .13;
+        float px = max(fwidth(run.x), fwidth(run.y));       // rows of rivets along the seams, seen from close by
+        if (px < .7 && min(e.x, e.y) < .12) {
+            float row = min(abs(e.x - .06), abs(e.y - .06)) / .13;
+            float dot1 = length(vec2(row, abs(fract(e.x < e.y ? run.y : run.x) - .5)));
+            base *= 1.0 - .15 * (1.0 - smoothstep(.10, .10 + px, dot1)) * (1.0 - smoothstep(.12, .35, px));
+        }
+        float streak = texture(noiseTex, vec2(lp.x * .9 + lp.z * .9, lp.y * .035)).g;       // grime pulled back by the wind
+        base *= 1.0 - .13 * smoothstep(.52, .80, streak) * smoothstep(.4, -.6, m.z + .1 * one);
         float dirt = texture(noiseTex, lp.yz * .11 + lp.x * .07).r;
         base *= .93 + dirt * .13;
         gloss *= .92 + .1 * dirt;
@@ -226,7 +251,7 @@ void main() {
                 g = vec2(u / 6.2, 0.0); f = vec2(fract(g.x), z / 4.6); px = fwidth(vec2(u / 6.2, z / 4.6));
                 q = vec2(smoothstep(.06, .08, f.x) * (1.0 - smoothstep(.92, .94, f.x)), smoothstep(.06, .08, f.y) * (1.0 - smoothstep(.66, .68, f.y)));
                 float s = cell(vec2(floor(g.x), floor(op.x * .02) + floor(op.y * .02)));
-                if (f.y > .70 && f.y < .90) base = linear(mix(vec3(.42, .40, .37), .40 + .35 * cos(6.283 * (s + vec3(0.0, .33, .67))), .32)) * .75;
+                if (f.y > .70 && f.y < .90) base = linear(mix(vec3(.42, .40, .37), .40 + .35 * cos(6.283 * (s + vec3(0.0, .33, .67))), .13)) * .62;
             } else if (style > 1.5 && a < 254.5) base *= fract(z / 3.5) < .05 ? .5 : 1.0;
             float win = q.x * q.y * step(0.0, z);
             win *= 1.0;
@@ -355,7 +380,10 @@ void main() {
     vec2 p = wp.xy;
     float bed = texture(heightTex, (p / SIZE * 384.0 + 192.5) / 385.0).r;
     float deep = max(-bed, 0.0);
-    vec2 w = (texture(noiseTex, p * .0041 + vec2(t * .0021, t * .0013)).rg - .5) * .9;
+    vec2 far = mat2(.80, .60, -.60, .80) * p;       // two turned layers, so that no pattern repeats out at sea
+    vec2 w = (texture(noiseTex, p * .0041 + vec2(t * .0021, t * .0013)).rg - .5) * .9 * exp(-d / 3000.0);
+    w += (texture(noiseTex, far * .00137 + vec2(-t * .0009, t * .0007)).gr - .5) * .55 * exp(-d / 7000.0);
+    w += (texture(noiseTex, p.yx * .00031 + 3.1).rg - .5) * .5;
     w += (texture(noiseTex, p * .017 + vec2(-t * .006, t * .005)).gb - .5) * .8 * exp(-d / 2600.0);
     w += (texture(noiseTex, p * .083 + vec2(t * .021, -t * .016)).rb - .5) * .7 * exp(-d / 520.0);
     vec3 n = normalize(vec3(w * .24, 1.0));

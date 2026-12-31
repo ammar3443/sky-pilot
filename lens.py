@@ -88,6 +88,8 @@ void main() {
     c += vec3(.75, .82, 1.0) * blast.x * .12;
     vec2 e = uv - .5;
     c *= 1.0 - dot(e, e) * .28;
+    float grey = dot(c, vec3(.30, .59, .11));
+    c = mix(vec3(grey), c, .84 + .16 * smoothstep(.10, .45, c.r - c.g));         // real grass and sky are softer in colour; fire stays bright
     c = mix(c, c * c * (3.0 - 2.0 * c), .22);          // a little more contrast, like a camera
     color = vec4(c + (rnd(gl_FragCoord.xy + fract(time) * 91.0) - .5) * .008, 1.0);
 }"""

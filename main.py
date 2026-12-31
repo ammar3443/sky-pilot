@@ -191,6 +191,7 @@ class Game(ShowBase):
         self.weather, self.fogged = 0, 1.0
         self.rain = self.wet = self.white = self.flash = self.gust = 0.0
         self.snowing, self.next_bolt, self.bolt, self.load = False, 5.0, None, 0.0
+        self.head, self.mist, self.ribbons, self.tips, self.tips_at = Vec3(0), 0.0, [], {}, Vec3(0)
         for name, value in (("lampPos", Vec3(0)), ("lampDir", Vec3(0, 1, 0)), ("lampOn", 0.0), ("fire", Vec4(0, 0, 0, 0))):
             r.setShaderInput(name, value)
         for name, value in (("look", (0, 0, 0, 0)), ("box", (0, 0, 1, 1)), ("belly", Vec3(1)), ("camPos", Vec3(0)), ("time", 0.0),
@@ -337,10 +338,10 @@ class Game(ShowBase):
     def _sounds(self):
         names = ("engine", "jet", "pop", "ring", "boing", "win", "crash", "splash", "click", "chime",
                  "say_pullup", "say_stall", "say_gear", "say_bank", "say_sink", "say_overspeed",
-                 "tyres", "rain", "thunder", "gun", "missile", "boom", "siren", "say_raid", "collapse", "crumble", "crunch", "say_mayday", "say_traffic", "say_cleared", "say_c100", "say_c50", "say_c30", "say_c20", "say_c10")
+                 "tyres", "rain", "wind", "thunder", "gun", "missile", "boom", "siren", "say_raid", "collapse", "crumble", "crunch", "say_mayday", "say_traffic", "say_cleared", "say_c100", "say_c50", "say_c30", "say_c20", "say_c10")
         self.snd = {n: self.loader.loadSfx(Filename.fromOsSpecific(self.tex.path(n + ".wav"))) for n in names}
         self.muted = False
-        for n in ("engine", "jet", "rain"):
+        for n in ("engine", "jet", "rain", "wind"):
             self.snd[n].setLoop(True)
             self.snd[n].setVolume(0)
             self.snd[n].play()
@@ -1176,7 +1177,7 @@ class Game(ShowBase):
             if cam.getParent() != plane.root:
                 cam.reparentTo(plane.root)
             turn, tip = (100 + self.look_h, -10 + self.look_p) if seat else (self.look_h, -8 + self.look_p)
-            cam.setPos(*((-plane.R * .72, plane.chord * .30 + plane.L * .02, plane.R * .30) if seat else plane.eye))
+            cam.setPos((Vec3(*(-plane.R * .72, plane.chord * .30 + plane.L * .02, plane.R * .30)) if seat else Vec3(*plane.eye) + self.head))
             tip += math.sin(self.t * 67) * self.shake * 1.6
             turn += math.sin(self.t * 53) * self.shake
             cam.setHpr(turn, tip, 0)
@@ -1275,10 +1276,55 @@ class Game(ShowBase):
             volume *= .6
         self.snd[mine].setVolume(volume)
         self.snd[other].setVolume(0)
+        rush = min(1, self.speed / max(60, self.plane.top)) ** 2
+        self.snd["wind"].setVolume(0 if self.muted or self.state != "fly" or self.crashed else rush * (.30 if CAMERAS[self.cam_i][0] in ("Cockpit", "Passenger") else .16) + .10 * self.spoil * rush)
+        self.snd["wind"].setPlayRate(.75 + .5 * rush)
         self.snd["rain"].setVolume(0 if self.muted or self.snowing else self.rain * .28)
         self.snd[mine].setPlayRate(.7 + self.power * .8 + self.speed / self.plane.top * .3)
 
+    def vapour(self, dt):
+        """In a hard turn the air at the wingtips goes white, and the pilot's head is pushed about."""
+        want = Vec3(-self.r * .0007, 0, -(self.load - 1) * .022)
+        want.x, want.z = max(-.05, min(.05, want.x)), max(-.05, min(.03, want.z))
+        self.head += (want - self.head) * min(1, dt * 3)
+        for np in self.ribbons:
+            np.removeNode()
+        self.ribbons, plane = [], self.plane
+        flying = self.state == "fly" and not self.crashed and not self.ground and self.speed > 45
+        hard = max(0, self.load - 1.15) + max(0, abs(self.r) - 30) / 40 + self.wet * .3 if flying else 0
+        self.mist += (min(1, hard * 1.6) - self.mist) * min(1, dt * 4)
+        if not flying or (self.pos - self.tips_at).length() > 60:     # a new flight
+            self.tips = {}
+        self.tips_at = Vec3(self.pos)
+        lamps = [q.getPos(plane.root) for q, _ in plane.glows] if flying else []
+        for zone, tip in (("left", min(lamps, key=lambda q: q.x)), ("right", max(lamps, key=lambda q: q.x))) if lamps else ():
+            path = self.tips.setdefault(zone, [])
+            if abs(tip.x) < .6 or plane.hurt[zone] > 1:
+                continue
+            path.insert(0, (Vec3(self.render.getRelativePoint(plane.root, tip)), self.mist if self.mist > .06 else 0, self.t))
+            while path and self.t - path[-1][2] > .75:
+                path.pop()
+            if len(path) < 2 or not any(q[1] for q in path):
+                continue
+            line = LineSegs("vapour")
+            line.setThickness(3.5)
+            for k, (spot, thick, when) in enumerate(path):
+                line.setColor(1, 1, 1, .62 * thick * (1 - (self.t - when) / .75) * min(1, k / 2))
+                line.drawTo(spot) if k else line.moveTo(spot)
+            np = self.render.attachNewNode(line.create())
+            np.setShaderOff(5)
+            np.setLightOff()
+            np.setTransparency(TransparencyAttrib.MAlpha)
+            np.setDepthWrite(False)
+            np.setBin("fixed", 13)
+            np.hide(NO_SHADOW)
+            k = .15 + .85 * min(1, float(self.now["ambCol"].mean()) * .8)
+            np.setColorScale(k, k, k, 1)
+            self.ribbons.append(np)
+
     def extras(self, dt):
+        self.vapour(dt)
+        self.render.setShaderInput("cloudy", Vec3(self.t * 5, self.t * 2, .62 * (1 - self.wet) * (1 - min(1, float(self.now["night"])))))
         """Landing lights on the ground at night, white trails high up, and the spoilers on the wings."""
         a, b, plane = math.radians(self.h), math.radians(self.p - 7), self.plane
         fwd = Vec3(-math.sin(a) * math.cos(b), math.cos(a) * math.cos(b), math.sin(b))

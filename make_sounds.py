@@ -116,6 +116,14 @@ for i in range(int(RATE * 2.2)):
     low += (rnd.uniform(-1, 1) - low) * .045
     bang.append(low * 4.6 * math.exp(-2.0 * t) + rnd.uniform(-1, 1) * .6 * math.exp(-22 * t))
 save("boom.wav", bang)
+soft, slow, wind = 0.0, 0.0, []          # air rushing past
+for i in range(RATE * 5):
+    soft += (rnd.uniform(-1, 1) - soft) * .16
+    slow += (soft - slow) * .02
+    wind.append((soft - slow) * (1.0 + .18 * math.sin(2 * math.pi * i / RATE * .4)))
+n = RATE // 2                            # the end melts into the beginning, so that the loop has no click
+wind = [wind[i] * i / n + wind[len(wind) - n + i] * (1 - i / n) for i in range(n)] + wind[n:-n]
+save("wind.wav", wind)
 phase, siren = 0.0, []
 for i in range(int(RATE * 3.2)):
     t = i / RATE
