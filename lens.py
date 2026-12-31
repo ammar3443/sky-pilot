@@ -85,7 +85,7 @@ void main() {
                               : streaks(q, 26.0, 62.0) + streaks(q + 3.0, 48.0, 95.0) * .7 + streaks(q + 7.0, 80.0, 130.0) * .5;
         c = mix(c, vec3(.80, .85, .90) * sunTint.a, min(1.0, w) * (rain.y > .5 ? .85 : .30));
     }
-    c += vec3(.75, .82, 1.0) * blast.x * .35;
+    c += vec3(.75, .82, 1.0) * blast.x * .12;
     vec2 e = uv - .5;
     c *= 1.0 - dot(e, e) * .28;
     c = mix(c, c * c * (3.0 - 2.0 * c), .22);          // a little more contrast, like a camera

@@ -253,10 +253,10 @@ class Game(ShowBase):
         now = dict(self.now)
         dull = np.array((.42, .47, .54)) * (.75 - .3 * self.gust) * (1 - .93 * self.now["night"])
         now["sunCol"] = now["sunCol"] * (1 - .82 * grey)
-        now["ambCol"] = now["ambCol"] * (1 - .30 * grey) + np.array((1.1, 1.2, 1.5)) * self.flash
+        now["ambCol"] = now["ambCol"] * (1 - .30 * grey) + np.array((.5, .55, .7)) * self.flash
         now["skyGlow"] = now["skyGlow"] * (1 - .95 * grey)
         for k in ("skyLow", "skyMid", "skyTop"):
-            now[k] = now[k] * (1 - grey) + dull * grey * (1 if k != "skyTop" else .7) + np.array((.3, .33, .4)) * self.flash
+            now[k] = now[k] * (1 - grey) + dull * grey * (1 if k != "skyTop" else .7) + np.array((.13, .15, .19)) * self.flash
         self.sun = Vec3(*self.now["sunDir"])
         self.sun.z = max(self.sun.z, .1)
         self.sun.normalize()
@@ -1397,15 +1397,13 @@ def main():
     if SMOKE:       # used to check the packaged game: fly for a moment, save pictures, close
         game.on_space()
         game.fake = {"space": True}
-        copy = Texture()
-        game.win.addRenderTexture(copy, GraphicsOutput.RTMCopyRam)
         for cam in (0, 1):
             game.set_camera(cam)
             for _ in range(240 if cam == 0 else 30):
                 game.step(1 / 30)
             for _ in range(4):
                 game.taskMgr.step()
-            copy.write(Filename.fromOsSpecific(os.path.abspath(SMOKE.replace(".png", "-%d.png" % cam))))
+            game.win.saveScreenshot(Filename.fromOsSpecific(os.path.abspath(SMOKE.replace(".png", "-%d.png" % cam))))
         with open(SMOKE + ".txt", "w") as f:
             f.write("plane %s speed %.1f height %.1f airborne %s crashed %s sound %.2fs gpu %s\n" % (
                 game.plane.name, game.speed, game.pos.z, not game.ground, bool(game.crashed), game.snd["jet"].length(),
