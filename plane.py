@@ -1,6 +1,7 @@
 """What every aircraft has: moving parts, wheels, engines, lights and paint. Nose points along +y, up is +z."""
 import math
 
+import numpy
 from panda3d.core import CardMaker, ColorBlendAttrib, PNMImage, Texture, TransparencyAttrib
 
 from shapes import GLASSY, MATT, METAL, Mesh, hexcol
@@ -61,13 +62,18 @@ class Plane:
         self.root = parent.attachNewNode("plane")
         self.shell = self.root.attachNewNode("shell")
         self.shell.setScale(self.size)
-        self.shell.setShaderInput("look", (1, self.seams, 0, 0))
+        self.shell.setShaderInput("look", (1, self.seams, 1 if self.group == "Airliner" else 0, 0))
         self.paint = self.shell.attachNewNode("paint")  # everything that takes the chosen colour
         self.gear = self.shell.attachNewNode("gear")
         self.gear_up = 0.0
         self.flaps, self.props, self.flames, self.glows, self.inside = [], [], [], [], []
+        self.pod_list = []
+        self.legs, self.swing, self.doors, self.bodies = [], [], [], []
         self.m, self.p = Mesh(), Mesh()     # fixed colours, and painted parts
         self.build()
+        skin = numpy.array(sum((b.v for b in self.bodies + [self.m, self.p]), []), numpy.float32).reshape(-1, 3, 3)
+        for leg in self.legs:
+            self._leg(*leg, skin)
         for mesh, where in ((self.m, self.shell), (self.p, self.paint)):
             if mesh.count:
                 mesh.node(where, "body")
@@ -129,24 +135,110 @@ class Plane:
         self.flaps.append((np, "rudder"))
         return np
 
-    def wheels(self, x, y, radius, top, pairs=1, wide=.26, single=False):
-        """A leg with wheels, from height `top` down to the ground."""
+    def wheels(self, x, y, radius, top, pairs=1, wide=.26, single=False, fold=None):
+        """Remember a leg with wheels, from height `top` down to the ground; it is made once the body is finished.
+        fold: in, out, forward or up."""
+        self.legs.append((x, y, radius, top, pairs, 0 if single else wide, single, fold or ("forward" if abs(x) < .3 else "in")))
+
+    def _leg(self, x, y, radius, top, pairs, wide, single, fold, skin):
+        long = self.wheel / self.size + top - radius       # from the hinge to the axle
+        holder = self.gear.attachNewNode("leg")
+        holder.setPos(x, y, top)
         m = Mesh()
-        ground = -self.wheel / self.size
-        m.bar((x, y, top), (x, y, ground + radius), radius * .34, radius * .34, STEEL)
-        m.bar((x, y + radius * 1.6, top), (x, y, ground + radius * 1.6), radius * .2, radius * .2, IRON)
+        m.bar((0, 0, 0), (0, 0, -long), radius * .34, radius * .34, STEEL)
+        m.bar((0, 0, -long * .55), (0, 0, -long), radius * .46, radius * .46, IRON)
+        m.bar((0, radius * 1.5, 0), (0, radius * .1, -long * .6), radius * .18, radius * .18, IRON)
         if pairs > 1:
-            m.box(x, y, ground + radius, radius * .3, radius * 2.3 * (pairs - 1), radius * .3, IRON)
+            m.box(0, 0, -long, radius * .3, radius * 2.3 * (pairs - 1), radius * .3, IRON)
         w = radius * .30
         for k in range(pairs):
-            yy = y + (k - (pairs - 1) / 2) * radius * 2.25
+            yy = (k - (pairs - 1) / 2) * radius * 2.25
             for s in ((0,) if single else (-1, 1)):
-                at = (x + s * wide, yy, ground + radius)
+                at = (s * wide, yy, -long)
                 m.tube([(-w, radius * .55), (-w, radius * .86), (-w * .6, radius), (w * .6, radius), (w, radius * .86), (w, radius * .55)],
                        RUBBER, axis="x", at=at, smooth=False, sides=22)
                 m.tube([(-w * .9, .02), (-w * .85, radius * .56), (w * .85, radius * .56), (w * .9, .02)], STEEL, axis="x",
                        at=at, smooth=False, sides=14)
-        m.node(self.gear)
+        m.node(holder)
+        side = 1 if x > 0 else -1
+        self.swing.append((holder, fold, side, long, top))
+        if not self.folds:
+            return
+        # the bay in the belly, and the doors over it
+        half, ends = radius * (1.15 + 1.13 * (pairs - 1)), wide + w + radius * .2
+        if fold == "forward":
+            box = (x - ends, x + ends, y - radius * .7, y + long * .8 + radius * 1.15)
+            doors = [(box[0], x, 1, True), (box[1], x, -1, True)]
+        elif fold == "up":
+            box = (x - ends, x + ends, y - half, y + half)
+            doors = [(box[0], x, 1, False), (box[1], x, -1, False)]
+        else:
+            to = -side if fold == "in" else side
+            a, b, c = x - to * (ends if single is False else radius * .5), x + to * radius * .75, x + to * (long * .8 + radius * 1.1)
+            if fold == "in":
+                c = side * max(.03, side * c)
+            box = (min(a, c), max(a, c), y - half, y + half)
+            doors = [(a, b, to, True), (c, b, -to, False)]
+        surface = self._under(skin, box)
+        dark = Mesh()
+        self._sheet(dark, surface, box[0], box[1], box[2], box[3], hexcol("08090a", MATT), .012)
+        if not dark.count:
+            return
+        bay = dark.node(self.shell, "bay")
+        bay.setShaderInput("look", (0, 0, 0, 0))
+        for hinge, end, way, stays in doors:
+            d = Mesh()
+            z = self._sheet(d, surface, min(hinge, end), max(hinge, end), box[2], box[3], WHITE, .03, 6)
+            if not d.count:
+                continue
+            np = self.paint.attachNewNode("door")
+            np.setPos(hinge, 0, z)
+            d.v = [(p - hinge, q, r - z) for p, q, r in d.v]
+            leaf = d.node(np)
+            leaf.setTwoSided(True)
+            self.doors.append((np, bay, way, stays))
+
+    @staticmethod
+    def _under(skin, box):
+        """How low the outside of the plane is inside a box: a grid of heights."""
+        x0, x1, y0, y1 = box
+        near = (skin[:, :, 0].min(1) < x1) & (skin[:, :, 0].max(1) > x0) & (skin[:, :, 1].min(1) < y1) & (skin[:, :, 1].max(1) > y0)
+        t = skin[near]
+        gx, gy = numpy.linspace(x0, x1, 21), numpy.linspace(y0, y1, 13)
+        out = numpy.full((21, 13), numpy.nan)
+        if not len(t):
+            return gx, gy, out
+        a, b, c = t[:, 0], t[:, 1], t[:, 2]
+        d = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+        ok = numpy.abs(d) > 1e-9
+        a, b, c, d = a[ok], b[ok], c[ok], d[ok]
+        for i, x in enumerate(gx):
+            for j, y in enumerate(gy):
+                u = ((b[:, 1] - c[:, 1]) * (x - c[:, 0]) + (c[:, 0] - b[:, 0]) * (y - c[:, 1])) / d
+                v = ((c[:, 1] - a[:, 1]) * (x - c[:, 0]) + (a[:, 0] - c[:, 0]) * (y - c[:, 1])) / d
+                hit = (u >= -1e-6) & (v >= -1e-6) & (u + v <= 1 + 1e-6)
+                if hit.any():
+                    out[i, j] = (u * a[:, 2] + v * b[:, 2] + (1 - u - v) * c[:, 2])[hit].min()
+        return gx, gy, out
+
+    @staticmethod
+    def _sheet(m, surface, x0, x1, y0, y1, col, off, n=20):
+        gx, gy, h = surface
+
+        def low(x, j):
+            i = min(19, max(0, int((x - gx[0]) / (gx[-1] - gx[0]) * 20)))
+            t = (x - gx[i]) / (gx[i + 1] - gx[i])
+            return h[i, j] * (1 - t) + h[i + 1, j] * t - off
+        seen = []
+        for k in range(n):
+            a, b = x0 + (x1 - x0) * k / n, x0 + (x1 - x0) * (k + 1) / n
+            for j in range(12):
+                z = [low(a, j), low(b, j), low(b, j + 1), low(a, j + 1)]
+                if any(q != q for q in z):
+                    continue
+                seen += z
+                m.quad((a, gy[j], z[0]), (b, gy[j], z[1]), (b, gy[j + 1], z[2]), (a, gy[j + 1], z[3]), col, ((a + b) / 2, gy[j], max(z) + 5))
+        return max(seen) if seen else 0
 
     def spinner(self, x, y, z, radius, blades, cone=.3, col=None, blade=None, wide=.17):
         """A propeller."""
@@ -183,6 +275,7 @@ class Plane:
 
     def pod(self, x, y, z, r, long, where=None, lip=STEEL):
         """Jet engine: painted cover, shiny front rim, a fan that turns and a hot pipe at the back."""
+        self.pod_list.append((x, y, z, r, long))
         q, m = Mesh(), self.m
         q.tube([(-long * .74, r * .74), (-long * .45, r * .95), (-long * .12, r * 1.02), (0, r * .96)], WHITE, at=(x, y, z), sides=24)
         q.node(where or self.paint)
@@ -246,7 +339,7 @@ class Plane:
         m.ball(x, y - .025, z + .03, .155, helmet or hexcol("e9ebee"), 10, 14, 1.08)
         m.box(x, y + .115, z + .03, .22, .06, .09, hexcol("10161c", GLASSY))
 
-    def bubble(self, points, wide=1.0, alpha=.34):
+    def bubble(self, points, wide=1.0, alpha=.5):
         """See-through canopy."""
         g = Mesh()
         g.tube(points, hexcol("7fa8bd", GLASSY), sides=20, wide=wide)
@@ -278,7 +371,7 @@ class Plane:
                 disc.setAlphaScale(.24 * min(1, s.rpm * 2.2))
         ease = min(1, dt * 7)
         goals = {"left": s.steer * 22 + s.flaps * 2, "right": -s.steer * 22 + s.flaps * 2, "up": -s.lift * 22,
-                 "rudder": s.steer * 20, "flap": s.flaps * 13}
+                 "rudder": s.steer * 20, "flap": s.flaps * 13, "spoiler": -48 * s.spoil}
         for np, kind in self.flaps:
             if kind == "rudder":
                 np.setH(np.getH() + (goals[kind] - np.getH()) * ease)
@@ -292,6 +385,27 @@ class Plane:
             on = s.lights and (kind != "strobe" or t % 1.1 < .09) and (kind != "land" or self.gear_up < .5)
             np.show() if on else np.hide()
         goal = 0.0 if s.gear_down or not self.folds else 1.0
-        self.gear_up += max(-dt * .6, min(dt * .6, goal - self.gear_up))
-        self.gear.setZ(self.gear_up * self.wheel / self.size * .66)
-        self.gear.hide() if self.gear_up > .97 else self.gear.show()
+        if goal != self.gear_up or dt == 0:
+            self.gear_up += max(-dt * .24, min(dt * .24, goal - self.gear_up))
+        self.move_gear()
+
+    def move_gear(self):
+        """Doors open, the legs swing in, the doors shut again."""
+        u = self.gear_up
+        k = max(0, min(1, (u - .2) / .6))
+        k = k * k * (3 - 2 * k)
+        for holder, fold, side, long, top in self.swing:
+            if fold == "forward":
+                holder.setP(90 * k)
+            elif fold == "up":
+                holder.setZ(top + long * .62 * k)
+            else:
+                holder.setR(90 * k * side * (1 if fold == "in" else -1))
+            holder.setSz(1 - .2 * k if fold != "up" else 1 - .5 * k)
+        shut, moving = min(1, max(0, (u - .8) / .2)), min(1, u / .2, (1 - u) / .2)
+        for door, bay, way, stays in self.doors:
+            a = 1 - shut if stays else max(0, moving)
+            door.setR(way * 88 * a)
+            if stays:
+                bay.show() if a > .01 else bay.hide()
+        self.gear.hide() if self.folds and u > .97 else self.gear.show()

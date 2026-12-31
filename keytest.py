@@ -68,7 +68,7 @@ frames(20)
 size = (g.win.getXSize(), g.win.getYSize())
 assert size == (g.pipe.getDisplayWidth(), g.pipe.getDisplayHeight()), size
 assert g.plane.name == "Boeing 737"
-tap(0x27); assert g.plane.name == "Boeing 787 Dreamliner", g.plane.name
+tap(0x27); assert g.plane.name == "Airbus A320", g.plane.name
 was = g.paint
 tap(0x26); assert g.paint != was
 tap(0x25); assert g.plane_i == 1
@@ -95,8 +95,13 @@ was = g.throttle
 mouse("throttle", "hold"); assert g.throttle < was - .2, (was, g.throttle)
 mouse("pilot", "click"); assert g.autopilot
 tap(ord("6")); assert g.cam_i == 5
+tap(ord("0")); assert g.cam_i == 9
+tap(ord("K")); assert g.brakes_up
 tap(0x1B); assert g.state == "pause"
+tap(0x28); assert g.row == 1, g.row
+tap(0x27); assert g.menu()[1][1] == "Evening", g.menu()[1]
 tap(ord("H")); assert g.state == "title"
+tap(ord("T")); assert g.time_i == 3
 tap(0x7A); frames(10); assert g.win.getXSize() == 1280, g.win.getXSize()
 import time  # noqa: E402
 t = time.time(); frames(120)

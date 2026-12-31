@@ -153,6 +153,29 @@ class Mesh:
                 u, v = a0 + (a1 - a0) * k / na, a0 + (a1 - a0) * (k + 1) / na
                 self.quad(hull.point(p, u, off), hull.point(p, v, off), hull.point(q, v, off), hull.point(q, u, off), col, c)
 
+    def oval(self, hull, y, deg, long, high, col, off=.012, n=12):
+        """An oval window on a round body; long and high are half sizes in metres."""
+        r = hull.at(y)[0] * (hull.tall + hull.wide) / 2
+        rim = [(y + math.cos(k * math.tau / n) * long, deg + math.degrees(math.sin(k * math.tau / n) * high / r)) for k in range(n)]
+        c, mid = (0, y, hull.at(y)[1]), hull.point(y, deg, off)
+        pts = [hull.point(q, a, off) for q, a in rim]
+        for k in range(n):
+            self.tri(mid, pts[k], pts[(k + 1) % n], col, c)
+
+    def pane(self, hull, corners, col, off=.014, n=6, grow=0.0):
+        """A window with four corners given as (y, angle); grow makes it larger all round."""
+        cy, ca = sum(p[0] for p in corners) / 4, sum(p[1] for p in corners) / 4
+        q = [(cy + (y - cy) * (1 + grow), ca + (a - ca) * (1 + grow)) for y, a in corners]
+
+        def at(u, v):
+            y = (q[0][0] * (1 - u) + q[1][0] * u) * (1 - v) + (q[3][0] * (1 - u) + q[2][0] * u) * v
+            a = (q[0][1] * (1 - u) + q[1][1] * u) * (1 - v) + (q[3][1] * (1 - u) + q[2][1] * u) * v
+            return hull.point(y, a, off)
+        c = (0, cy, hull.at(cy)[1])
+        for i in range(n):
+            for j in range(n):
+                self.quad(at(i / n, j / n), at((i + 1) / n, j / n), at((i + 1) / n, (j + 1) / n), at(i / n, (j + 1) / n), col, c)
+
     def ball(self, x, y, z, r, col, rings=10, sides=16, squash=1.0):
         def point(i, k):
             t, a = math.pi * i / rings, 2 * math.pi * k / sides

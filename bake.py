@@ -237,21 +237,7 @@ def font(name, size):
 
 
 def liveries():
-    """Airline names and tail pictures, drawn here from simple shapes (not copies of the real logos)."""
-    def title(name, text, face, colour, size=200):
-        f = font(face, size)
-        box = f.getbbox(text)
-        img = Image.new("RGBA", (box[2] - box[0] + 24, box[3] - box[1] + 24), colour + (0,))
-        ImageDraw.Draw(img).text((12 - box[0], 12 - box[1]), text, colour + (255,), f)
-        img.resize((1024, 128), Image.LANCZOS).save(os.path.join(OUT, "title_%s.png" % name))
-        return img.width / img.height
-    shapes = {
-        "qantas": title("qantas", "QANTAS", "ariali.ttf", (30, 30, 34)),
-        "canada": title("canada", "AIR CANADA", "arialbd.ttf", (24, 24, 26)),
-        "emirates": title("emirates", "Emirates", "georgiab.ttf", (176, 136, 60)),
-        "american": title("american", "American", "arialbd.ttf", (54, 73, 92)),
-        "skypilot": title("skypilot", "SKY PILOT", "arialbd.ttf", (25, 70, 140)),
-    }
+    """Airline names, logos and tail pictures. They are drawn here by hand to look like the real ones."""
     n = 512
 
     def tail(name, back):
@@ -297,6 +283,99 @@ def liveries():
     d.ellipse((330, 180, 1100, 950), fill=(255, 201, 40))
     d.polygon([(0, 1024), (0, 640), (1024, 860), (1024, 1024)], fill=(255, 255, 255))
     done()
+    def crane(d, cx, cy, r, col, back):
+        """A flying bird in a ring."""
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=col, width=int(r * .09))
+        bird = [(-.86, .30), (-.30, .02), (-.52, -.30), (-.40, -.36), (-.10, -.10), (-.20, -.52), (-.08, -.56), (.12, -.16), (.14, -.60), (.26, -.60),
+                (.36, -.18), (.62, -.40), (.92, -.52), (.66, -.22), (.40, .10), (.10, .22), (-.24, .34), (-.50, .62), (-.44, .34)]
+        d.polygon([(cx + x * r, cy + y * r) for x, y in bird], fill=col)
+
+    def star(d, cx, cy, r, col, points=8, inner=.4):
+        d.polygon([(cx + math.cos(math.pi * k / points - math.pi / 2) * r * (inner if k % 2 else 1),
+                    cy + math.sin(math.pi * k / points - math.pi / 2) * r * (inner if k % 2 else 1)) for k in range(points * 2)], fill=col)
+    img, d, done = tail("united", (0, 40, 120))
+    for k in range(7):
+        r = 640 - k * 100
+        d.ellipse((560 - r * .62, 520 - r, 560 + r * .62, 520 + r), outline=(110, 160, 220), width=13)
+    for k in range(7):
+        y = 40 + k * 160
+        d.arc((-300, y - 220, 1400, y + 220), 20, 160, (110, 160, 220), 13)
+    done()
+    img, d, done = tail("delta", (0, 30, 80))
+    d.polygon([(560, 150), (900, 760), (560, 610)], fill=(200, 16, 46))
+    d.polygon([(560, 150), (220, 760), (560, 610)], fill=(228, 40, 62))
+    d.polygon([(200, 820), (560, 660), (920, 820)], fill=(150, 10, 34))
+    done()
+    img, d, done = tail("southwest", (48, 76, 178))
+    for y, colour in ((-60, (48, 76, 178)), (260, (213, 21, 46)), (480, (255, 191, 39)), (640, (210, 214, 220)), (690, (48, 76, 178))):
+        d.polygon([(0, y + 330), (400, y + 210), (1024, y - 200), (1024, 1100), (0, 1100)], fill=colour)
+    done()
+    img, d, done = tail("british", (24, 44, 104))
+    for k in range(3):
+        d.line([(x, 250 + k * 250 + 90 * math.sin(x / 210 + k * .5) - x * .12) for x in range(-20, 1060, 20)], fill=(255, 255, 255), width=132, joint="curve")
+        d.line([(x, 250 + k * 250 + 90 * math.sin(x / 210 + k * .5) - x * .12) for x in range(-20, 1060, 20)], fill=(207, 20, 43), width=70, joint="curve")
+    d.polygon([(420, 0), (600, 0), (500, 1024), (300, 1024)], fill=(255, 255, 255))
+    d.polygon([(465, 0), (560, 0), (455, 1024), (345, 1024)], fill=(207, 20, 43))
+    done()
+    img, d, done = tail("lufthansa", (5, 22, 77))
+    crane(d, 540, 520, 300, (255, 255, 255), (5, 22, 77))
+    done()
+    img, d, done = tail("singapore", (16, 34, 92))
+    gold = (240, 178, 50)
+    d.polygon([(880, 300), (760, 330), (560, 420), (360, 380), (180, 300), (330, 500), (520, 560), (300, 620), (160, 760), (420, 700), (640, 580), (760, 440)], fill=gold)
+    d.ellipse((740, 270, 850, 380), fill=gold)
+    done()
+    img, d, done = tail("klm", (245, 247, 250))
+    blue = (0, 161, 222)
+    d.text((540, 640), "KLM", blue, font("ariblk.ttf", 330), anchor="mm")
+    d.rectangle((400, 400, 680, 430), fill=blue)
+    for x in (430, 540, 650):
+        d.ellipse((x - 38, 290, x + 38, 366), fill=blue)
+    d.rectangle((525, 210, 555, 300), fill=blue)
+    d.rectangle((495, 235, 585, 262), fill=blue)
+    done()
+    img, d, done = tail("qatar", (150, 152, 158))
+    wine = (92, 6, 50)
+    d.ellipse((250, 260, 830, 840), fill=wine)
+    d.polygon([(420, 830), (380, 600), (440, 430), (600, 380), (720, 470), (640, 500), (660, 600), (610, 830)], fill=(225, 226, 230))
+    for q in ((560, 390, 830, 170), (500, 400, 720, 120)):
+        d.line(q, fill=(225, 226, 230), width=22)
+    done()
+
+    def badge(name, box):
+        """A round logo cut out of the tail picture."""
+        t = Image.open(os.path.join(OUT, "tail_%s.png" % name)).convert("RGBA").crop(box).resize((420, 420), Image.LANCZOS)
+        mask = Image.new("L", (840, 840), 0)
+        ImageDraw.Draw(mask).ellipse((4, 4, 836, 836), fill=255)
+        t.putalpha(mask.resize((420, 420), Image.LANCZOS))
+        return t.resize((210, 210), Image.LANCZOS)
+
+    def title(name, text, face, colour, box, size=200):
+        f = font(face, size)
+        b = f.getbbox(text)
+        w = b[2] - b[0] + 24
+        high = max(214, b[3] - b[1] + 24)
+        img = Image.new("RGBA", (w + 250, high), colour + (0,))
+        ImageDraw.Draw(img).text((12 - b[0], (high - b[3] + b[1]) // 2 - b[1]), text, colour + (255,), f)
+        img.paste(badge(name, box), (w + 26, (high - 210) // 2))
+        img.resize((2048, 256), Image.LANCZOS).save(os.path.join(OUT, "title_%s.png" % name))
+        return img.width / img.height
+    whole = (60, 60, 480, 480)
+    shapes = {
+        "qantas": title("qantas", "QANTAS", "ariali.ttf", (30, 30, 34), (40, 90, 470, 520)),
+        "canada": title("canada", "AIR CANADA", "arialbd.ttf", (24, 24, 26), (105, 100, 425, 420)),
+        "emirates": title("emirates", "Emirates", "georgiab.ttf", (176, 136, 60), whole),
+        "american": title("american", "American", "arialbd.ttf", (54, 73, 92), whole),
+        "united": title("united", "UNITED", "arialbd.ttf", (0, 40, 120), whole),
+        "delta": title("delta", "DELTA", "arialbd.ttf", (0, 30, 80), (80, 50, 480, 450)),
+        "southwest": title("southwest", "Southwest", "arialbd.ttf", (255, 255, 255), whole),
+        "british": title("british", "BRITISH AIRWAYS", "times.ttf", (24, 44, 104), whole),
+        "lufthansa": title("lufthansa", "Lufthansa", "arialbd.ttf", (5, 22, 77), (105, 95, 435, 425)),
+        "singapore": title("singapore", "SINGAPORE AIRLINES", "times.ttf", (16, 34, 92), (60, 80, 460, 480)),
+        "klm": title("klm", "KLM", "ariblk.ttf", (255, 255, 255), (85, 80, 455, 450)),
+        "qatar": title("qatar", "QATAR", "georgia.ttf", (92, 6, 50), (120, 125, 420, 425)),
+        "skypilot": title("skypilot", "SKY PILOT", "arialbd.ttf", (25, 70, 140), whole),
+    }
     with open(os.path.join(OUT, "titles.txt"), "w") as f:
         f.write("\n".join("%s %.4f" % kv for kv in shapes.items()))
 

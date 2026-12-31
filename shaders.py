@@ -1,17 +1,18 @@
 """The light: sun, sky, shadows, haze, water and clouds, all worked out by the graphics card."""
 from panda3d.core import Shader
 
-from layout import SIZE, SUN
+from layout import CITY, FLOODS, SIZE, TOWNS
 
 COMMON = """
-const vec3 SUN = normalize(vec3(%f, %f, %f));
 const float SIZE = %f;
-const vec3 SUNLIGHT = vec3(3.3, 2.95, 2.45);
+uniform vec3 sunDir, sunCol, ambCol, skyLow, skyMid, skyTop, skyGlow; uniform float night, fog;
+#define SUN sunDir
+#define SUNLIGHT sunCol
 vec3 sky(vec3 d) {
     float h = max(d.z, 0.0), s = max(dot(d, SUN), 0.0);
-    vec3 c = mix(vec3(.36, .56, .86), vec3(.075, .20, .50), 1.0 - exp(-3.0 * h));
-    c = mix(c, vec3(.70, .80, .92), exp(-8.0 * h));
-    return c + vec3(1.0, .78, .5) * (pow(s, 6.0) * .10 + pow(s, 48.0) * .22);
+    vec3 c = mix(skyMid, skyTop, 1.0 - exp(-3.0 * h));
+    c = mix(c, skyLow, exp(-8.0 * h) * (1.0 - .35 * night));
+    return c + skyGlow * (pow(s, 6.0) * .10 + pow(s, 48.0) * .22);
 }
 vec3 linear(vec3 c) { return pow(c, vec3(2.2)); }
 vec3 film(vec3 c) {
@@ -19,26 +20,40 @@ vec3 film(vec3 c) {
     c = (c * (2.51 * c + .03)) / (c * (2.43 * c + .59) + .14);
     return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
 }
-""" % (SUN + (SIZE,))
+""" % SIZE
 
 HAZE = """
 uniform vec3 camPos;
 vec3 haze(vec3 c, vec3 wp) {
     vec3 v = wp - camPos; float d = length(v); v /= d;
     float thin = exp(-max(camPos.z + wp.z, 0.0) * .0004);
-    vec3 fade = exp(-d * thin * vec3(.000085, .000115, .00016));
+    vec3 fade = exp(-d * thin * fog * vec3(.000085, .000115, .00016));
     vec3 far = sky(normalize(vec3(v.xy, max(v.z, .02)))) * .92;
     return c * fade + far * (1.0 - fade);
 }
 """
 
-SHADOW = """
+SHADOW = ("""
 uniform sampler2DShadow shadowTex;
 uniform mat4 shadowMat;
 uniform float shadowOn;
 uniform sampler2D reliefTex;
+uniform vec3 lampPos, lampDir; uniform float lampOn, hillOn; uniform vec4 fire;
+const vec2 FLOODS[999] = vec2[999](@@);
+vec3 extra = vec3(0.0);
+void lamps(vec3 wp, vec3 n) {       // landing lights, burning wrecks and the floodlights at the airport
+    vec3 l = wp - lampPos; float d = length(l); l /= max(d, .01);
+    extra = vec3(1.0, .95, .85) * lampOn * smoothstep(.86, .985, dot(l, lampDir)) * (.25 + .75 * max(dot(n, -l), 0.0)) * 3.2 / (1.0 + d * d * .0006);
+    l = fire.xyz - wp; d = length(l);
+    extra += vec3(1.0, .42, .10) * fire.w * (.4 + .6 * max(dot(n, l / max(d, .1)), 0.0)) * 9.0 / (1.0 + d * d * .012);
+    if (night > .02 && wp.z < 80.0) for (int i = 0; i < 999; i++) {
+        l = vec3(FLOODS[i], 38.0) - wp; d = dot(l, l);
+        if (d < 32000.0) extra += vec3(1.0, .86, .62) * night * (.35 + .65 * max(dot(n, normalize(l)), 0.0)) * 1.5 * exp(-d / 3400.0);
+    }
+}
 float shade(vec3 wp, vec3 n) {
-    float hill = texture(reliefTex, wp.xy / SIZE + .5).b;
+    lamps(wp, n);
+    float hill = mix(1.0, texture(reliefTex, wp.xy / SIZE + .5).b, hillOn);
     if (shadowOn < .5) return hill;
     vec3 p = (shadowMat * vec4(wp + n * .14, 1.0)).xyz * .5 + .5;
     vec2 e = abs(p.xy - .5);
@@ -51,7 +66,7 @@ float shade(vec3 wp, vec3 n) {
 }
 vec3 lit(vec3 base, vec3 n, vec3 v, float gloss, float metal, float sun, float ao) {
     float nl = max(dot(n, SUN), 0.0), nv = max(dot(n, v), .02);
-    vec3 up = mix(vec3(.24, .22, .17), vec3(.44, .58, .82), n.z * .5 + .5) * ao;
+    vec3 up = mix(vec3(.24, .22, .17), vec3(.44, .58, .82), n.z * .5 + .5) * ao * ambCol + extra;
     vec3 h = normalize(v + SUN);
     float p = exp2(2.0 + gloss * 9.0), nh = max(dot(n, h), 0.0);
     vec3 f0 = mix(vec3(.04), base, metal);
@@ -59,10 +74,10 @@ vec3 lit(vec3 base, vec3 n, vec3 v, float gloss, float metal, float sun, float a
     vec3 c = base * (1.0 - metal) * (SUNLIGHT * nl * sun + up) * .80;
     c += SUNLIGHT * sun * nl * f0 * pow(nh, p) * (p + 8.0) * .04;
     vec3 r = reflect(-v, n);
-    vec3 seen = mix(vec3(.16, .17, .13), sky(r), smoothstep(-.12, .08, r.z));
+    vec3 seen = mix(vec3(.16, .17, .13) * ambCol, sky(r), smoothstep(-.12, .08, r.z));
     return c + seen * fres * gloss * gloss * ao;
 }
-"""
+""").replace("999", str(len(FLOODS))).replace("@@", ", ".join("vec2(%.1f, %.1f)" % f for f in FLOODS))
 
 THING_V = """#version 150
 uniform mat4 p3d_ModelViewProjectionMatrix, p3d_ModelMatrix;
@@ -93,7 +108,7 @@ void main() {
     if (kind == 3) { color = vec4(col.rgb * p3d_ColorScale.rgb, alpha); return; }
     vec3 n = normalize(wn), v = normalize(camPos - wp), m = normalize(ln);
     if (!gl_FrontFacing) n = -n;
-    vec3 base = linear(col.rgb * p3d_ColorScale.rgb);
+    vec3 base = linear(col.rgb * p3d_ColorScale.rgb), glow = vec3(0.0);
     float gloss = .25, metal = 0.0, ao = 1.0, a = col.a * 255.0;
     if (a > 252.0) gloss = kind == 0 || kind == 2 ? .25 : .72;
     else if (a > 225.0) { gloss = 1.0; base *= .35; }
@@ -133,6 +148,7 @@ void main() {
             float room = cell(floor(g));
             vec3 glass = vec3(.035, .05, .07) + (room > .86 ? vec3(.16, .13, .08) : vec3(0.0)) + .05 * room;
             base = mix(base, glass, win);
+            glow = vec3(1.0, .70, .36) * night * win * mix(.13, step(.52, room) * (.4 + room), near);
             gloss = mix(gloss, .95, win);
             ao = .72 + .28 * smoothstep(0.0, 12.0, z);
         } else if (n.z < .92 && n.z > .2) {
@@ -148,7 +164,8 @@ void main() {
         base += base * vec3(.5, .55, .1) * pow(max(dot(-v, SUN), 0.0), 3.0);
     }
     float sun = shade(wp, normalize(wn));
-    color = vec4(film(haze(lit(base, n, v, gloss, metal, sun, ao), wp)), alpha);
+    if (look.z > .5 && a > 225.0 && a < 252.0) glow += vec3(1.0, .74, .42) * .8 * night;     // cabin lights
+    color = vec4(film(haze(lit(base, n, v, gloss, metal, sun, ao) + glow, wp)), alpha);
 }"""
 
 LAND_V = """#version 150
@@ -181,9 +198,11 @@ void main() {
     float snow = smoothstep(.55, .75, base.b);
     float wet = 1.0 - smoothstep(.2, 2.4, wp.z);
     base *= 1.0 - .45 * wet;
+    float town = 0.0; @T@
     vec3 c2 = lit(base, n, v, .10 + snow * .35 + wet * .4, 0.0, shade(wp, vec3(0, 0, 1)), r.a);
+    c2 += vec3(1.0, .58, .24) * night * town * (.05 + .28 * grey) * (.5 + b.r);
     color = vec4(film(haze(c2, wp)), 1.0);
-}"""
+}""".replace("@T@", " ".join("town += exp(-pow(length(wp.xy - vec2(%.1f, %.1f)) / %.1f, 6.0));" % t for t in [CITY] + TOWNS))
 
 # Runways and car parks: flat pieces with a picture (box = the area the picture covers)
 PAVE_F = """#version 150
@@ -226,14 +245,14 @@ void main() {
     vec3 r = reflect(-v, n); r.z = abs(r.z);
     vec3 body = mix(vec3(.10, .34, .33), vec3(.012, .075, .125), 1.0 - exp(-deep * .13));
     float sun = shade(wp, vec3(0, 0, 1));
-    body *= .45 + .65 * sun;
+    body *= (.45 * ambCol + .65 * sun * sunCol / 3.0);
     vec3 c = mix(body, sky(normalize(r)), f);
     float s = max(dot(normalize(r), SUN), 0.0);
     c += SUNLIGHT * sun * (pow(s, 420.0) * 2.4 + pow(s, 60.0) * .10);
     float swash = texture(noiseTex, p * .03 + vec2(t * .008, 0.0)).r + .35 * sin(deep * 2.2 - t * .9);
     float foam = smoothstep(.55, .95, swash) * (1.0 - smoothstep(.4, 3.2, deep));
     foam += smoothstep(.80, .92, texture(noiseTex, p * .011 + t * .001).g * .6 + texture(noiseTex, p * .07 - t * .004).b * .45) * .25 * exp(-d / 1500.0);
-    c = mix(c, vec3(1.0) * (.45 + .75 * sun), clamp(foam, 0.0, 1.0) * .8);
+    c = mix(c, (.45 * ambCol + .75 * sun * sunCol / 3.0), clamp(foam, 0.0, 1.0) * .8);
     float a = max(1.0 - exp(-deep * .55), max(foam, f));
     color = vec4(film(haze(c, wp)), clamp(a, 0.0, 1.0));
 }"""
@@ -253,9 +272,14 @@ void main() {
         vec2 p = d.xy / (d.z + .12);
         float a = texture(noiseTex, p * .055 + time * .0002).r, b = texture(noiseTex, p * vec2(.19, .10) + a * .08).b;
         float wisp = smoothstep(.52, .95, a * .62 + b * .50) * smoothstep(.02, .25, d.z);
-        c = mix(c, vec3(1.05, 1.05, 1.08) + pow(s, 8.0) * .5, wisp * .55);
+        c = mix(c, (vec3(1.05, 1.05, 1.08) + pow(s, 8.0) * .5) * (sunCol * .22 + ambCol * .32), wisp * .55);
     }
-    c += vec3(1.0, .9, .7) * (smoothstep(.99955, .9998, s) * 30.0 + pow(s, 900.0) * 2.5);
+    if (night > .1 && d.z > .01) {      // stars
+        vec3 q = d * 260.0, id = floor(q);
+        float r = fract(sin(dot(id, vec3(12.99, 78.23, 37.72))) * 43758.5);
+        c += vec3(.9, .95, 1.0) * step(.9965, r) * smoothstep(.45, .1, length(fract(q) - .5)) * (.3 + 1.6 * fract(r * 7919.0)) * night * smoothstep(.01, .2, d.z);
+    }
+    c += mix(vec3(1.0, .9, .7), vec3(.75, .8, .9) * .08, night) * (smoothstep(mix(.99955, .9992, night), mix(.9998, .9994, night), s) * 30.0) + skyGlow * pow(s, 900.0) * 2.5;
     color = vec4(film(c), 1.0);
 }"""
 
@@ -288,10 +312,42 @@ void main() {
     float r2 = min(dot(uv, uv), 1.0);
     vec3 n = normalize(right * uv.x + up * uv.y + cross(right, up) * sqrt(1.0 - r2 * .9));
     float light = clamp(.42 + .45 * dot(n, SUN) + .38 * (col.r - .4) + .22 * (t.r - .5), 0.0, 1.0);
-    vec3 body = mix(vec3(.40, .47, .60), vec3(1.75, 1.68, 1.58), light);
+    vec3 body = mix(vec3(.40, .47, .60) * ambCol, vec3(1.75, 1.68, 1.58) * sunCol / vec3(3.3, 2.95, 2.45), light);
     vec3 v = normalize(wp - camPos);
-    body += vec3(1.0, .85, .6) * pow(max(dot(v, SUN), 0.0), 10.0) * (1.0 - t.a) * 1.2;
+    body += skyGlow * pow(max(dot(v, SUN), 0.0), 10.0) * (1.0 - t.a) * 1.2;
     color = vec4(film(haze(body, wp)), a * .85);
+}"""
+
+# Fire. look.x: 0 flame that stands up, 1 ball of fire; look.y = how old (0 to 1); look.z = a number to make each one different
+FIRE_V = """#version 150
+uniform mat4 p3d_ModelViewProjectionMatrix; in vec4 p3d_Vertex; out vec2 q;
+void main() { gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex; q = p3d_Vertex.xz; }"""
+
+FIRE_F = """#version 150
+uniform sampler2D noiseTex; uniform vec4 look; uniform float time; in vec2 q; out vec4 color;
+void main() {
+    float heat, a;
+    if (look.x < .5) {
+        float y = clamp(q.y / 2.1, 0.0, 1.0);
+        vec2 u = vec2(q.x * .16 + look.z * .37, q.y * .13 - time * .42 + look.z);
+        float n = texture(noiseTex, u).r * .6 + texture(noiseTex, u * 2.3 + vec2(.3, -time * .35)).b * .5;
+        float x = q.x + (texture(noiseTex, vec2(look.z, q.y * .10 - time * .30)).g - .5) * 1.5 * y;
+        float body = 1.0 - abs(x) / mix(.80, .16, pow(y, .8));
+        heat = body * 1.25 + (n - .55) * 2.1 - y * .55;
+        heat *= smoothstep(-.12, .12, q.y) * smoothstep(1.0, .75, y);
+        a = clamp(heat * 1.6, 0.0, 1.0) * .55;
+    } else {
+        float r = length(q), k = look.y;
+        vec2 u = q * .19 * (1.0 - .35 * k) + look.z;
+        float n = texture(noiseTex, u + time * .02).r * .65 + texture(noiseTex, u * 2.7 - time * .03).b * .45;
+        float edge = 1.0 - r + (n - .55) * 1.5 - k * k * .75;
+        a = smoothstep(.02, .40, edge) * smoothstep(1.0, .8, r);
+        heat = a * (1.35 - k * 1.9 + (n - .5) * 1.7);
+    }
+    heat = clamp(heat, 0.0, 1.3);
+    vec3 c = vec3(1.0, .30, .045) * smoothstep(.02, .45, heat) + vec3(.35, .52, .10) * smoothstep(.35, .85, heat) + vec3(.1, .28, .55) * smoothstep(.85, 1.3, heat);
+    if (look.x > .5) c = mix(vec3(.035, .030, .028), c, smoothstep(.0, .30, heat));
+    color = vec4(c * a * (look.x < .5 ? 1.5 : 1.0), a);
 }"""
 
 # ---- inside the cockpit. The pilot's eye is at 0,0,0 and nothing here moves with the plane, only the light does.
@@ -367,12 +423,12 @@ void main() {
     float a = col.a * 255.0;
     if (kind == 0) gloss = a > 252.0 ? .3 : a > 225.0 ? .9 : a > 100.0 ? .6 : .1;
     float grain = texture(noiseTex, (lp.xz + lp.yy) * 2.7).g;
-    if (kind == 0) base *= .85 + .3 * grain;
+    if (kind == 0) base *= mix(.85 + .3 * grain, 1.0, look.w);
     float amb = .62 + .40 * max(dot(n, normalize(upL + vec3(0.0, .9, 0.0))), 0.0);
-    vec3 c = base * (SUNLIGHT * max(dot(n, sunL), 0.0) * open + vec3(.62, .76, 1.0) * amb);
+    vec3 c = base * (SUNLIGHT * max(dot(n, sunL), 0.0) * open + vec3(.62, .76, 1.0) * amb * ambCol + vec3(.20, .16, .12) * night);
     vec3 h = normalize(v + sunL);
     c += SUNLIGHT * open * pow(max(dot(n, h), 0.0), 8.0 + gloss * 120.0) * gloss * .18;
-    c += vec3(.5, .65, .9) * pow(1.0 - max(dot(n, v), 0.0), 4.0) * gloss * .25;
+    c += vec3(.5, .65, .9) * ambCol * pow(1.0 - max(dot(n, v), 0.0), 4.0) * gloss * .25;
     color = vec4(film(c + glow * 1.3), p3d_ColorScale.a);
 }"""
 

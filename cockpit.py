@@ -3,10 +3,12 @@
 The pilot's eye is at 0,0,0, looking along +y. Sizes are in metres.
 """
 import math
+import random
 
 from panda3d.core import NodePath, TextNode, TransparencyAttrib, Vec3
 
 import shaders
+from people import person
 from shapes import GLASSY, MATT, METAL, Mesh, hexcol
 
 BLACK = hexcol("17181a", MATT)
@@ -524,6 +526,84 @@ class Cockpit:
         if hasattr(self, "gear_lamps"):
             for q in self.gear_lamps:
                 q.setColorScale(*((.2, 1, .35) if g.gear_down else (.16, .16, .16)), 1)
+
+
+class Cabin:
+    """The passenger cabin, seen from a window seat on the left."""
+    def __init__(self, room, font):
+        self.root = room.attachNewNode("cabin")
+        rnd, m = random.Random(12), Mesh()
+        wall, plastic, cloth = hexcol("d9d8d2"), hexcol("c6c5bf"), hexcol("2f466e", MATT)
+        left, right, low, high, step = -.44, 3.44, -1.16, 1.02, .84
+        rows = range(-6, 9)
+        for k in rows:
+            y = k * step - .10
+            for x, s in ((left, -1), (right, 1)):       # the wall, with an oval hole for each window
+                n = 24
+                rim = [(y + math.cos(t * math.tau / n) * .185, .08 + math.sin(t * math.tau / n) * .255) for t in range(n)]
+                edge = []
+                for t in range(n):
+                    c, q = math.cos(t * math.tau / n), math.sin(t * math.tau / n)
+                    f = 1 / max(abs(c) / (step / 2), abs(q) / .62)
+                    edge.append((y + c * f, .03 + q * f))
+                for t in range(n):
+                    j = (t + 1) % n
+                    if abs(abs(edge[t][0] - y) - abs(edge[j][0] - y)) > 1e-6 and abs(abs(edge[t][1] - .03) - abs(edge[j][1] - .03)) > 1e-6:     # the corner
+                        far = max((edge[t], edge[j]), key=lambda e: abs(e[0] - y))[0], max((edge[t], edge[j]), key=lambda e: abs(e[1] - .03))[1]
+                        m.tri((x, *edge[t]), (x, *far), (x, *edge[j]), wall, (x + s, y, 0))
+                    m.quad((x, *edge[t]), (x, *edge[j]), (x, *rim[j]), (x, *rim[t]), wall, (x + s, y, 0))
+                    m.quad((x, *rim[t]), (x, *rim[j]), (x + s * .09, y + (rim[j][0] - y) * .86, .03 + (rim[j][1] - .03) * .86),
+                           (x + s * .09, y + (rim[t][0] - y) * .86, .03 + (rim[t][1] - .03) * .86), plastic, (x + s * .05, y + (rim[t][0] - y) * 9, rim[t][1] * 9))
+                m.quad((x, y - step / 2, -.59), (x, y + step / 2, -.59), (x + s * -.03, y + step / 2, low), (x + s * -.03, y - step / 2, low), wall, (x + s, y, -.8))
+                m.quad((x, y - step / 2, .65), (x, y + step / 2, .65), (x - s * .12, y + step / 2, high), (x - s * .12, y - step / 2, high), wall, (x + s, y, .8))
+            sy = k * step - .13         # the back of the seat
+            for seat, x in enumerate((0, .49, .98, 2.02, 2.51, 3.0)):
+                m.box(x, sy + .30, -.74, .45, .50, .14, cloth)
+                if (k, seat) != (0, 0):
+                    m.hexa([(x - .22, sy, -.72), (x + .22, sy, -.72), (x + .22, sy + .12, -.72), (x - .22, sy + .12, -.72)],
+                           [(x - .21, sy - .20, .02), (x + .21, sy - .20, .02), (x + .21, sy - .10, .02), (x - .21, sy - .10, .02)], cloth)
+                    m.box(x, sy - .155, .02, .30, .10, .22, hexcol("e9e7df", MATT))
+                    m.quad((x - .13, sy - .235, -.26), (x + .13, sy - .235, -.26), (x + .13, sy - .255, -.08), (x - .13, sy - .255, -.08), hexcol("0a0d12", GLASSY), (x, sy + 1, -.2))
+                    if rnd.random() < .82:
+                        person(m, x, sy + .16, -.70, rnd, sitting=True)
+                for a in (-.245, .245):
+                    m.box(x + a, sy + .26, -.50, .045, .42, .04, hexcol("3a3f47", MATT))
+        y0, y1 = rows[0] * step - .5, rows[-1] * step + .6
+        long, mid = y1 - y0, (y0 + y1) / 2
+        m.box(1.5, mid, low - .05, 4, long, .1, hexcol("3a4254", MATT))
+        m.box(1.5, mid, high + .05, 4, long, .1, hexcol("e6e5df"))
+        for s, x in ((-1, .15), (1, 2.85)):             # lockers for the bags
+            m.hexa([(x - .52, y0, .72), (x + .52, y0, .72), (x + .52, y1, .72), (x - .52, y1, .72)],
+                   [(x - .56, y0, 1.0), (x + .56, y0, 1.0), (x + .56, y1, 1.0), (x - .56, y1, 1.0)], hexcol("eceae4"))
+            for k in rows:
+                m.box(x - s * .53, k * step + .3, .86, .02, .02, .24, hexcol("9a9a94"))
+        for y in (y0, y1):
+            m.box(1.5, y, 0, 4, .06, 2.3, wall)
+        m.node(self.root)
+        g = Mesh()
+        for x in (.86, 2.14):
+            g.box(x, mid, .99, .05, long, .02, hexcol("fff1d2"))
+        lights = g.node(self.root)
+        lights.setShaderInput("look", (4, 0, 0, 0))
+        self.root.setShaderInput("look", (0, 0, 0, 1))
+        self.root.setZ(-.07)
+        self.signs = []
+        for k in (0, 2, 4):
+            t = TextNode("sign")
+            if font:
+                t.setFont(font)
+            t.setText("FASTEN SEAT BELT")
+            t.setAlign(TextNode.ACenter)
+            np = self.root.attachNewNode(t)
+            np.setPosHprScale(.16, k * step + .5, .705, 0, 60, 0, .05, .05, .05)
+            np.setShaderOff(5)
+            self.signs.append(np)
+        self.root.hide()
+
+    def update(self, g):
+        on = g.sign or g.ground or g.above < 120
+        for s in self.signs:
+            s.setColorScale(*((1, .75, .2) if on else (.25, .25, .25)), 1)
 
 
 def make_room():

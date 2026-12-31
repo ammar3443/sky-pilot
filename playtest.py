@@ -1,5 +1,5 @@
 """Plays the game by itself, without a window or sound.
-   python playtest.py planes 0,1,2   python playtest.py rules (or easy, alarms)   python playtest.py collect 1"""
+   python playtest.py planes 0,1,2   python playtest.py rules (or easy, alarms, pieces, airport, menus)   python playtest.py tour 1"""
 import math
 import sys
 
@@ -9,6 +9,7 @@ import main  # noqa: E402
 
 loadPrcFileData("", "window-type offscreen\naudio-library-name null\nsync-video 0")
 g = main.Game()
+g.others = False
 seen = set()
 real_say, real_play = g.say, g.play
 
@@ -85,7 +86,7 @@ def rules():
         assert run(40, lambda: g.crashed, **keys), label + ": no crash"
         said = g.h_msg.getText()
         assert "say_pullup" in seen, label + ": no PULL UP warning"
-        run(5)
+        run(11)
         assert not g.crashed and g.ground and g.pos.y == main.START[1], label + ": did not start again"
         print("%-16s %s" % (label, said))
     trees = [s for v in w.solids.values() for s in v if s[6] == "a tree" and s[2] < 40]
@@ -134,7 +135,7 @@ def alarms():
     run(12)
     assert not [s for s in seen if s.startswith("say_")], seen
     # the edge of the world
-    for i in (1, 9):
+    for i in (1, 15):
         choose(i)
         air(4000, 0, 500, -90, g.plane.top, 1)
         far = 0
@@ -154,7 +155,7 @@ def alarms():
     assert runs[1] < runs[0], runs
     print("take-off run: no flaps %.0f m, full flaps %.0f m" % tuple(runs))
     # each cockpit: every control can be seen, and works when it is pointed at
-    for i in (0, 1, 6, 12, 13):
+    for i in (0, 1, 10, 18, 19):
         choose(i)
         air(0, 0, 500, 0)
         g.set_camera(1)
@@ -176,34 +177,140 @@ def alarms():
         print("cockpit controls ok:", g.plane.name)
 
 
-def collect(i):
+def tour(i):
+    """The autopilot flies two whole tours of the island by itself."""
     choose(i)
+    assert run(25, lambda: not g.ground, space=True)
+    run(3)
     g.press("pilot")
-    run(25, lambda: not g.ground, space=True)
-    g.fake, crashes = {}, 0
-    for n in range(60 * 60 * 14):
+    g.fake, been, last = {}, 0, g.tour
+    for n in range(60 * 60 * 12):
         g.step(1 / 60)
-        if g.crashed:
-            crashes += 1
-            print("autopilot crashed:", g.h_msg.getText(), "at %.0f %.0f %.0f" % tuple(g.pos))
-            run(5)
-            g.press("pilot")
-            run(25, lambda: not g.ground, space=True)
-            g.fake = {}
-        if not g.autopilot and not g.ground:
-            g.press("pilot")
-        if g.rounds:
+        assert not g.crashed, "autopilot crashed: %s at %.0f %.0f %.0f" % ((g.h_msg.getText(),) + tuple(g.pos))
+        if g.tour != last:
+            been, last = been + 1, g.tour
+        if been >= 2 * len(main.TOUR):
             break
-    assert g.rounds, "left over: %s" % g.got
-    assert crashes == 0, "%d crashes" % crashes
-    print(g.plane.name, "autopilot collected everything in %.1f minutes" % (n / 3600))
+    assert been >= 2 * len(main.TOUR), been
+    print(g.plane.name, "flew the tour twice in %.1f minutes" % (n / 3600))
+
+
+def pieces():
+    """Every plane breaks into parts, on land and in the sea, and its wheels fold and unfold."""
+    for i, kind in enumerate(main.HANGAR):
+        choose(i)
+        for start in ((700, -200, 60, 0), (0, -3600, 60, 180)):
+            air(*start)
+            assert run(20, lambda: g.crashed, down=True, space=True), kind.name
+            n = len(g.wreck.pieces)
+            assert n >= 5, "%s broke into only %d parts" % (kind.name, n)
+            run(6)
+            for p in g.wreck.pieces:
+                q = p[0].getPos()
+                assert q.z > g.world.ground(q.x, q.y) - 1 and (q - g.pos).length() < 600, kind.name
+            run(5)
+            assert not g.crashed and g.wreck is None and not g.plane.root.isHidden(), kind.name
+        if g.plane.folds:
+            air(0, 0, 400, 0)
+            run(6)
+            assert g.plane.gear_up == 1 and g.plane.gear.isHidden() and len(g.plane.doors) >= 3, "%s: wheels" % kind.name
+            g.press("gear")
+            run(6)
+            assert g.plane.gear_up == 0 and not g.plane.gear.isHidden(), kind.name
+        print("%-32s %2d parts, %2d wheel doors" % (kind.name, n, len(g.plane.doors)))
+
+
+def airport():
+    """Other planes wait while the runway is busy, never touch each other, and can be crashed into."""
+    g.others = True
+    choose(7)
+    A, off = g.airport, 0
+    fake_steps = 30 * 60 * 5
+
+    def look():
+        for a in range(3):
+            o = A.others[a]
+            for b in range(a):
+                assert (o.pos - A.others[b].pos).length() > 27, "two planes touched"
+            if g.ground and not g.crashed:
+                d = (o.pos - g.pos).length()
+                assert d > (38 if o.ground else 28), "%s came %.0f m from the player: at %.0f %.0f %.0f, route %.0f (hold %.0f, final %.0f, down %.0f), up %.0f" % (
+                    o.plane.name, d, *o.pos, o.s, o.hold, o.final, o.down, o.up)
+    for k in range(fake_steps):         # the player just stands on the runway
+        g.t += 1 / 30
+        A.update(g.t, 1 / 30)
+        look()
+    assert all(o.s <= o.hold for o in A.others[:2]), "took off over the player"
+    print("runway busy: the others wait")
+    g.pos.x, g.pos.z, g.ground, g.above = 3000, 900, False, 880
+    seen = [set(), set(), set()]
+    for k in range(30 * 60 * 14):
+        A.update(k / 30, 1 / 30)
+        for o, what in zip(A.others, seen):
+            what.add("air" if not o.ground else "gate" if o.s < 1 else "taxi")
+        if k == 30 * 60 * 5:            # the player comes back and blocks the runway while they are flying
+            g.reset()
+        if k == 30 * 60 * 7:            # and leaves again
+            g.pos.x, g.pos.z, g.ground, g.above = 3000, 900, False, 880
+        look()
+    assert all(w == {"air", "gate", "taxi"} for w in seen), seen
+    print("three planes taxied, flew and came back")
+    o = A.others[0]
+    g.reset()
+    a = math.radians(o.h)
+    g.pos = o.pos + main.Vec3(-math.sin(a), math.cos(a), 0) * 60
+    g.h, g.ground, g.speed = o.h + 180, False, 60
+    g.airport.update = lambda t, dt: None
+    assert run(3, lambda: g.crashed), "flew through another plane"
+    print(g.h_msg.getText())
+    del g.airport.update
+
+
+def menus():
+    choose(1)
+    for i in range(len(main.CAMERAS)):
+        g.set_camera(i)
+        run(.3)
+        assert g.cam_i == i
+    choose(10)
+    g.set_camera(9)
+    assert g.cam_i != 9
+    choose(1)
+    g.set_camera(9)
+    run(.2)
+    g.on_escape()
+    assert g.state == "pause"
+    names = [q[0] for q in g.menu()]
+    for name in ("Time of day", "Weather", "Crashes", "Other planes", "Graphics", "Sound"):
+        g.row, was = names.index(name), g.menu()[names.index(name)][1]
+        g.pick(1)
+        now = g.menu()[g.row][1]
+        assert now != was, name
+        for _ in range(4):
+            g.step(1 / 60)
+        while g.menu()[g.row][1] != was:
+            g.pick(1)
+    for t in range(4):
+        g.set_time(t)
+        for _ in range(400):
+            g.step(1 / 60)
+        assert abs(float(g.now["night"]) - main.TIMES[t][1]["night"]) < .01
+    g.on_escape()
+    assert g.state == "fly"
+    g.press("spoilers")
+    air(0, 0, 500, 0)
+    g.brakes_up = True
+    v = g.speed
+    run(3)
+    assert g.speed < v - 8 and not g.stalled and g.spoil == 1, (v, g.speed)
+    print("cameras, settings, times of day and air brakes ok")
 
 
 job = sys.argv[1]
 if job == "planes":
     planes(int(k) for k in sys.argv[2].split(","))
-elif job in ("rules", "easy", "alarms"):
-    {"rules": rules, "easy": easy, "alarms": alarms}[job]()
+elif job != "tour":
+    {"rules": rules, "easy": easy, "alarms": alarms, "pieces": pieces, "airport": airport, "menus": menus}[job]()
 else:
-    collect(int(sys.argv[2]))
+    tour(int(sys.argv[2]))
 print("ALL GOOD:", *sys.argv[1:])

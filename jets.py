@@ -15,6 +15,14 @@ AIRLINES = [("qantas", "Qantas", (1, 1, 1), (.93, .94, .95), -1.2, (.80, .06, .1
             ("canada", "Air Canada", (1, 1, 1), (.07, .07, .08), -.62, (.95, .95, .96)),
             ("emirates", "Emirates", (1, 1, 1), (.94, .94, .93), -1.2, (.97, .97, .97)),
             ("american", "American Airlines", (.80, .82, .85), (.70, .72, .76), -.8, (.80, .82, .85)),
+            ("united", "United", (1, 1, 1), (.72, .75, .80), -.75, (.05, .18, .50)),
+            ("delta", "Delta", (1, 1, 1), (.02, .12, .32), -.85, (.02, .12, .32)),
+            ("southwest", "Southwest", (.19, .30, .70), (.83, .10, .18), -.80, (.19, .30, .70)),
+            ("british", "British Airways", (1, 1, 1), (.09, .17, .41), -.55, (.09, .17, .41)),
+            ("lufthansa", "Lufthansa", (1, 1, 1), (.93, .94, .95), -1.2, (.95, .95, .96)),
+            ("singapore", "Singapore Airlines", (1, 1, 1), (.93, .94, .95), -1.2, (.96, .96, .97)),
+            ("klm", "KLM", (.20, .66, .88), (.92, .94, .96), -.18, (.20, .66, .88)),
+            ("qatar", "Qatar Airways", (.93, .93, .94), (.80, .80, .82), -.7, (.80, .80, .82)),
             ("skypilot", "Sky Pilot Air", (1, 1, 1), (.10, .33, .72), -.55, (.12, .36, .78))]
 
 
@@ -27,7 +35,7 @@ class Airliner(Plane):
     W, chord, back = 12.6, 5.0, 6.0     # half wingspan, wing depth at the body, how far the tips sweep back
     pods = [(4.3, .92)]                 # engines: distance from the middle, radius
     tips = "winglet"
-    hump = decks = False
+    hump = decks = aft = False
     cockpit = "deck"
     sound = "jet"
     seams = 1.7
@@ -45,14 +53,15 @@ class Airliner(Plane):
         self.body.setShaderInput("belly", belly)
         self.body.setShaderInput("box", (low * self.R, self.L * .5 - self.R * 3, .32, 0))
         self.engines.setColorScale(*engine, 1)
+        self.paint.setColorScale(*(a * b for a, b in zip(body, belly)), 1)
         for np in (self.tail, self.tail_rudder):
             np.setShaderInput("decalTex", self.tex("tail_%s.png" % key))
         self.title.setShaderInput("decalTex", self.tex("title_%s.png" % key, repeat=False))
         ratio = self.tex.ratios[key]
-        high = self.R * .46
-        wide = min(high * ratio, self.L * .30)
+        high = self.R * .54
+        wide = min(high * ratio, self.L * .40)
         high = wide / ratio
-        y1 = self.L * .5 - self.R * 4.3
+        y1 = self.L * .5 - self.R * (10.6 if self.hump else 4.3)
         for old in self.title.getChildren():
             old.removeNode()
         m, z = Mesh(), self.name_height
@@ -75,19 +84,23 @@ class Airliner(Plane):
             top = self.hump_hull = Hull([(n - 11.5 * R, .3 * R, .52 * R), (n - 8.8 * R, .70 * R, .55 * R), (n - 3.2 * R, .72 * R, .56 * R),
                                          (n - 2.0 * R, .56 * R, .42 * R), (n - 1.1 * R, .26 * R, .16 * R)])
             b.hull(top, WHITE, 32)
+        self.bodies.append(b)
         self.body = b.node(self.shell, "airliner")
         self.body.setShaderInput("look", (6, self.seams, 0, 0))
         # cockpit windows
         front = self.hump_hull if self.hump else h
-        y0, y1, q0, q1 = (n - 2.35 * R, n - 1.62 * R, 24, 58) if self.hump else (n - 1.72 * R, n - 1.02 * R, 26, 62)
+        # windscreen: two big panes in front and two on each side, with a dark frame, corners as (distance back, angle)
+        panes = [[(1.02, 87.5), (1.14, 52), (1.60, 58), (1.52, 87.5)],
+                 [(1.17, 48), (1.60, 31), (1.92, 45), (1.66, 54)],
+                 [(1.66, 30), (2.02, 29), (2.10, 41), (1.97, 43.5)]]
         for s in (0, 1):
-            for k in range(3):
-                a, c = q0 + (90 - q0) * k / 3 + 1.2, q0 + (90 - q0) * (k + 1) / 3 - 1.2
-                back = y0 + (y1 - y0) * (0.0 if k else -.12)
-                m.patch(front, back, y1 - (y1 - y0) * (.30 * (2 - k) / 2 if k < 2 else 0), 180 - a if s else a, 180 - c if s else c, GLASS, .012, 4, 4)
+            for pane in panes:
+                spot = [(n - ((b - 1.02) * .82 + 1.50 if self.hump else b) * R, 180 - a if s else a) for b, a in pane]
+                m.pane(front, spot, hexcol("33373c"), .010, 5, .13)
+                m.pane(front, spot, GLASS, .020)
         # cabin windows and doors
         row = [(.16 * R, -n + 6.2 * R, n - 3.2 * R)]
-        self.name_height = .47 * R
+        self.name_height = .36 * R
         if self.decks:
             row = [(-.22 * R, -n + 6.2 * R, n - 3.2 * R), (.52 * R, -n + 6.8 * R, n - 3.0 * R)]
             self.name_height = .74 * R
@@ -96,13 +109,13 @@ class Airliner(Plane):
                 y = a + k * .46
                 q = h.angle(y, z)
                 for t in (q, 180 - q):
-                    m.patch(h, y, y + .2, t - 5.2 * 1.6 / R, t + 5.2 * 1.6 / R, GLASS)
+                    self.window(h, y + .1, t)
         if self.hump:
             for k in range(int(5.2 * R / .5)):
                 y = n - 8.4 * R + k * .5
                 q = self.hump_hull.angle(y, .92 * R)
                 for t in (q, 180 - q):
-                    m.patch(self.hump_hull, y, y + .22, t - 6, t + 6, GLASS)
+                    self.window(self.hump_hull, y + .1, t)
             self.name_height = .44 * R
         for y in (-n + 6.6 * R, n - 3.05 * R):
             for s in (0, 1):
@@ -136,6 +149,10 @@ class Airliner(Plane):
                 a, c = x0 * W, x1 * W
                 self.flap(kind, (s * a, lead(a) - deep(a) * .985, lift(a)), (s * c, lead(c) - deep(c) * .985, lift(c)),
                           C * .15 if kind == "flap" else C * .11, WINGGREY, self.shell, .12)
+            for x0, x1 in ((.18, .33), (.36, .50), (.52, .66)):         # spoilers: panels on top that stand up to slow the plane
+                a, c = x0 * W, x1 * W
+                self.flap("spoiler", (s * a, lead(a) - deep(a) * .60, lift(a) + deep(a) * .050), (s * c, lead(c) - deep(c) * .60, lift(c) + deep(c) * .044),
+                          C * .15, WINGGREY, self.shell, .05)
             for x in (.22, .40, .56, .70):      # covers for the flap motors
                 a = x * W
                 m.tube([(-C * .20, .03), (0, .15), (C * .22, .14), (C * .36, .02)], WINGGREY, at=(s * a, lead(a) - deep(a), lift(a) - .14), sides=8)
@@ -149,12 +166,18 @@ class Airliner(Plane):
             self.light(s * tx, ty - td, tz + .05, (1, 1, 1), 2.2, "strobe")
             self.light(s * R * 1.05, wy - .1, z0 + .1, (1, .96, .85), 1.5, "land")
         wings.tube([(-C * .55, .1), (-C * .25, .62 * R), (C * .5, .66 * R), (C * .95, .1)], WHITE, at=(0, wy - C * .62, -.52 * R), sides=20, wide=1.25)
-        wings.node(self.shell, "wings")
+        self.bodies.append(wings)
+        self.wing_node = wings.node(self.shell, "wings")
 
         # engines
         self.engines = self.shell.attachNewNode("engines")
         for x, r in self.pods:
             for s in (-1, 1):
+                if self.aft:            # engines on the sides of the tail
+                    x, y, z = R + r * 1.05, -n + 7.6 * R, .38 * R
+                    self.pod(s * x, y, z, r, r * 4.2, self.engines)
+                    m.box(s * R * .98, y - r * 1.9, z, r * 1.5, r * 2.4, r * .3, WHITE)
+                    continue
                 y, z = lead(x) + r * 1.9, lift(x) - r * 1.32
                 self.pod(s * x, y, z, r, r * 3.6, self.engines)
                 m.hexa([(s * x - .08, lead(x) - deep(x) * .55, lift(x) - .1), (s * x + .08, lead(x) - deep(x) * .55, lift(x) - .1),
@@ -165,10 +188,15 @@ class Airliner(Plane):
         # tail
         k = L / 28
         zt = .55 * R
+        high, z1 = 5.0 * k * (1 + .06 * (self.tall > 1)), .68 * R
         for s in (-1, 1):
+            if self.aft:                # T-shaped tail
+                zt = z1 + high * .97
+                self.wing(m, s, (0, -n + 2.5 * k, 2.2 * k, zt), (4.2 * k, -n + .9 * k, 1.1 * k, zt - .1 * k), (.22 * k, .10 * k), WINGGREY)
+                self.flap("up", (s * .3 * k, -n + .32 * k, zt + .02), (s * 3.9 * k, -n - .18 * k, zt - .08 * k), .5 * k, WINGGREY, self.shell, .08)
+                continue
             self.wing(m, s, (.25 * R, -n + 4.3 * k, 3.0 * k, zt), (4.9 * k, -n + 1.5 * k, 1.15 * k, zt + .45 * k), (.30 * k, .10 * k), WINGGREY)
             self.flap("up", (s * .45 * R, -n + 1.42 * k, zt + .14), (s * 4.6 * k, -n + .42 * k, zt + .5 * k), .62 * k, WINGGREY, self.shell)
-        high, z1 = 5.0 * k * (1 + .06 * (self.tall > 1)), .68 * R
         f = Mesh()
         self.fin(f, 0, -n + 6.0 * k, 4.6 * k, z1, z1 + high, 3.7 * k, 1.75 * k, WHITE, 0, .17 * k)
         f.foil([(0, -n + 8.6 * k, .80 * R, 4.5 * k, .10), (0, -n + 5.6 * k, z1 + .75 * k, 1.5 * k, .10)], WHITE, (1, 0, 0), .5)
@@ -189,6 +217,24 @@ class Airliner(Plane):
             if L > 40:
                 self.wheels(s * .62 * R, wy - C * .98, r, z0, 2, r * .5)
         self.wheels(0, n - 3.1 * R, r * .85, -.8 * R, 1, r * .45)
+
+    def window(self, hull, y, deg):
+        """An oval passenger window with a frame, and often somebody looking out."""
+        m, k = self.m, getattr(self, "seats", 0) + 1
+        self.seats = k
+        m.oval(hull, y, deg, .135, .20, hexcol("aeb4ba", METAL), .008)
+        m.oval(hull, y, deg, .098, .155, GLASS, .014)
+        if k * 7919 % 11 < 6:
+            skin = hexcol(("e0ac84", "8a5a3c", "c98f6b", "5f3d28")[k * 31 % 4], MATT)
+            side = 1 if math.cos(math.radians(deg)) > 0 else -1
+            low = deg - side * math.degrees(.05 / hull.at(y)[0])
+            m.oval(hull, y, low, .052, .072, skin, .018, 8)
+            m.oval(hull, y, low + side * math.degrees(.055 / hull.at(y)[0]), .056, .036, hexcol(("2a1c14", "6b4526", "171310", "b08a4a")[k * 17 % 4], MATT), .020, 8)
+
+    def show_cabin(self, inside):
+        """Hides the body, but not the wings and engines, when looking out of a passenger window."""
+        for np in [self.body, self.title, self.shell.find("body"), self.tail]:
+            np.hide() if inside else np.show()
 
     def __init_subclass__(cls):
         R, L, W = cls.R, cls.L, cls.W
@@ -230,6 +276,34 @@ class A380(Airliner):
     R, L, W, chord, back, tall, tips, decks = 2.25, 45, 21.5, 10.0, 11.0, 1.22, "fence", True
     pods = [(7.4, 1.16), (13.2, 1.16)]
     top, turn, push = 95, 26, 13
+
+
+class A320(Airliner):
+    name, airline = "Airbus A320", "delta"
+    R, L, W, chord, back, tips = 1.6, 27, 12.9, 4.8, 5.0, "fence"
+    pods = [(4.3, .92)]
+    top, turn, push = 91, 35, 14
+
+
+class B777(Airliner):
+    name, airline = "Boeing 777", "united"
+    R, L, W, chord, back, tips = 2.05, 43, 20.0, 7.6, 9.8, "raked"
+    pods = [(6.9, 1.55)]
+    top, turn, push = 97, 29, 15
+
+
+class A350(Airliner):
+    name, airline = "Airbus A350", "singapore"
+    R, L, W, chord, back = 1.95, 39, 19.2, 6.6, 9.6
+    pods = [(6.1, 1.30)]
+    top, turn, push = 97, 30, 14
+
+
+class Legacy(Airliner):
+    name, airline, group = "Embraer Legacy private jet", "skypilot", "Private jet"
+    R, L, W, chord, back, aft = .98, 17.5, 8.4, 2.9, 3.6, True
+    pods = [(0, .50)]
+    top, turn, push = 104, 42, 18
 
 
 # ------------------------------------------------------------------ fast jets
@@ -467,6 +541,95 @@ class Supersonic(Plane):
         self.wheels(0, 10.2, .4, -.8)
 
 
+class Falcon(Plane):
+    name, colour, group = "F-16 style fighter", "Grey", "Military"
+    wheel, top, turn, push, far = 1.9, 146, 62, 32, 21
+    span, length, sweep, reach = 4.7, 14, 3, 1
+    eye = (0, 3.3, 1.16)
+    cockpit, sound, hide_all = "fighter", "jet", False
+    spots = {"Wing": ((-6.6, -5.5, 2.4), (0, 1.5, 0)), "Nose": ((0, 1.0, 2.2), (0, 13, .2)),
+             "Tail": ((0, -11.5, 3.6), (0, 4, .2)), "Wheels": ((2.8, -4.4, -1.1), (0, 3, -1.1)), "Front": ((4.2, 13.5, 1.9), (0, .5, 0))}
+
+    def build(self):
+        m, p = self.m, self.p
+        p.hull(Hull([(-6.0, .50, .06), (-3.5, .66, .02), (0, .74, 0), (2.6, .66, .10), (4.6, .46, .10), (6.0, .28, .02)], 1.08, 1.0), WHITE, 36)
+        m.hull(Hull([(6.0, .28, .02), (7.0, .14, -.04), (7.8, .015, -.08)], 1.08, 1.0), RADOME, 24)
+        p.hexa([(-.42, -2.5, -1.02), (.42, -2.5, -1.02), (.46, 2.1, -1.14), (-.46, 2.1, -1.14)],       # the big mouth under the belly
+               [(-.62, -2.5, -.40), (.62, -2.5, -.40), (.60, 2.5, -.42), (-.60, 2.5, -.42)], WHITE)
+        m.quad((-.38, 2.13, -1.08), (.38, 2.13, -1.08), (.50, 2.50, -.50), (-.50, 2.50, -.50), hexcol("0b0c0e", MATT), (0, 0, -.8))
+        m.tube([(-7.0, .40), (-6.0, .50)], IRON, at=(0, 0, .06), sides=20)
+        m.tube([(-6.99, .02), (-6.98, .37)], hexcol("0a0808", MATT), at=(0, 0, .06), sides=18, smooth=False)
+        self.flame(0, -6.95, .06, .36, 4.4)
+        for s in (-1, 1):
+            p.foil([(s * .35, 4.0, .12, 4.6, .08), (s * .75, 2.2, .06, 4.2, .16), (s * 1.0, .9, .02, 4.0, .22)], WHITE)
+            self.wing(p, s, (.9, 1.0, 4.3, .02), (4.6, -1.9, 1.1, .02), (.20, .05))
+            self.flap("flap", (s * 1.0, -3.34, .03), (s * 2.6, -3.18, .03), .6)
+            self.flap("left" if s < 0 else "right", (s * 2.75, -3.16, .03), (s * 4.3, -3.02, .03), .5)
+            m.tube([(-1.5, .07), (.9, .07), (1.4, .01)], WHITE, at=(s * 4.72, -2.3, .02), sides=12)
+            for x, r, long in ((2.0, .22, 1.9), (3.1, .12, 1.4)):
+                m.tube([(-long, .03), (-long * .6, r), (long * .5, r), (long, .01)], hexcol("6b6d42") if r > .2 else WHITE, at=(s * x, -1.3, -.42), sides=14)
+                m.box(s * x, -1.4, -.18, .06, 1.2, .34, IRON)
+            np = self.paint.attachNewNode("stabiliser")
+            np.setPos(s * .55, -5.2, 0)
+            t = Mesh()
+            self.wing(t, s, (0, 1.0, 2.0, 0), (2.1, -.5, .9, -.25), (.10, .05))
+            t.node(np)
+            self.flaps.append((np, "up"))
+            self.light(s * 4.75, -1.0, .02, (.15, 1, .3) if s > 0 else (1, .1, .08), .45)
+            self.wheels(s * .95, -1.2, .32, -.55, 1, 0, True)
+            self.fin(p, s * .4, -3.9, 1.3, -.5, -1.15, .3, .8, WHITE, s * .28, .05)
+        self.fin(p, 0, -2.9, 2.9, .5, 3.3, 2.0, 1.2, WHITE, 0, .08)
+        self.rudder_at(0, -5.65, .95, .55, 1.9, .35, WHITE, .05)
+        self.light(0, -5.9, 3.2, (1, 1, 1), 1.3, "strobe")
+        self.light(0, 2.4, -1.0, (1, .96, .85), .9, "land")
+        self.wheels(0, 1.4, .26, -.75, 1, 0, True)
+        c = Mesh()
+        self.pilot(c, 0, 2.95, 1.06)
+        c.box(0, 2.5, .82, .46, .16, .9, hexcol("2b2d2a", MATT))
+        c.box(0, 3.9, .72, .5, .25, .3, hexcol("222428", MATT))
+        c.node(self.shell)
+        self.inside.append(self.shell.getChild(self.shell.getNumChildren() - 1))
+        self.bubble([(.9, .05, .66), (1.8, .42, .66), (3.0, .56, .72), (4.0, .46, .62), (5.0, .05, .42)])
+
+
+class Stratofortress(Plane):
+    name, colour, group = "B-52 style giant bomber", "Grey", "Military"
+    R = 1.75
+    wheel, top, turn, push, far = 3.5, 98, 27, 13, 62
+    span, length, sweep, reach = 23, 42, 12, 6
+    eye = (0, 17.6, 1.15)
+    cockpit, sound, seams = "deck", "jet", 1.9
+    spots = {"Wing": ((-3.0, 9, 4.2), (-16, -6, 0)), "Nose": ((0, 14.5, 4.0), (0, 40, -2)),
+             "Tail": ((0, -29, 9), (0, 10, 0)), "Wheels": ((7, -13, -2.4), (0, 6, -2.6)), "Front": ((14, 32, 4), (0, 2, 0))}
+
+    def build(self):
+        m, p = self.m, self.p
+        h = Hull([(-21, .35, .9), (-15, 1.0, .5), (-8, 1.6, .1), (-3, 1.75), (14, 1.75), (17.5, 1.45, 0), (19.6, .9, -.35), (21, .08, -.6)], .92, 1.12)
+        p.hull(h, WHITE, 40)
+        for s in (0, 1):
+            for pane in ([(18.6, 87), (18.4, 62), (17.6, 64), (17.7, 87)], [(18.3, 58), (17.6, 40), (17.0, 48), (17.5, 61)], [(17.5, 38), (16.8, 36), (16.6, 47), (16.9, 47)]):
+                m.pane(h, [(y, 180 - a if s else a) for y, a in pane], GLASS, .02)
+        for s in (-1, 1):
+            self.wing(p, s, (0, 8.6, 9.0, 1.45), (9, 2.4, 5.8, 1.15), (1.1, .62))
+            self.wing(p, s, (9, 2.4, 5.8, 1.15), (23, -7.6, 2.6, .35), (.62, .20))
+            for x, y, z in ((7.6, 7.0, -.15), (14.0, 2.4, -.5)):       # eight engines, two by two
+                for t in (-.78, .78):
+                    self.pod(s * x + t, y, z, .72, 4.0)
+                m.box(s * x, y - 2.3, z + .85, .25, 3.0, 1.0, WINGGREY)
+            for a, b in (((2.2, -1.05, 1.42), (8.6, -3.2, 1.2)), ((9.4, -3.65, 1.1), (14.5, -5.9, .85))):
+                self.flap("flap", (s * a[0], a[1], a[2]), (s * b[0], b[1], b[2]), 1.3, WHITE, None, .16)
+            self.flap("left" if s < 0 else "right", (s * 15, -6.1, .82), (s * 21.5, -9.4, .45), .8, WHITE, None, .12)
+            self.wing(p, s, (.2, -15.2, 4.4, .9), (7.8, -18.6, 2.0, .95), (.45, .14))
+            self.flap("up", (s * .8, -19.75, .92), (s * 7.2, -20.55, .95), .8, WHITE, None, .12)
+            for y in (9.5, -5.5):
+                self.wheels(s * 1.05, y, .62, -.9, 1, .36)
+            self.light(s * 23.1, -8, .35, (.15, 1, .3) if s > 0 else (1, .1, .08), .8)
+            self.light(s * 2.2, 8, .9, (1, .96, .85), 1.9, "land")
+        self.fin(p, 0, -13.4, 6.4, 1.2, 8.6, 4.4, 2.6, WHITE, 0, .24)
+        self.rudder_at(0, -19.9, 2.0, 1.0, 5.6, 1.0, WHITE, .12)
+        self.light(0, -21, .9, (1, 1, 1), 2.2, "strobe")
+
+
 class Galaxy(Plane):
     name, colour, group = "C-5 Galaxy giant cargo jet", "Grey", "Military"
     R, L = 2.55, 46
@@ -528,7 +691,7 @@ class Galaxy(Plane):
             self.wing(p, s, (0, -n + 1.6, 4.0, 9.7), (7.6, -n - 1.6, 1.9, 9.6), (.42, .16))
             self.flap("up", (s * .4, -n - 2.35, 9.85), (s * 7.2, -n - 3.4, 9.7), .8, WHITE, None, .14)
             for y in (-5, 1.6):
-                self.wheels(s * 2.5, y, .62, -1.6, 2, .45)
+                self.wheels(s * 2.5, y, .62, -1.6, 2, .45, fold="up")
             self.light(s * 21.2, -7, 1.2, (.15, 1, .3) if s > 0 else (1, .1, .08), .9)
             self.light(s * 3.2, 5.2, 2.4, (1, .96, .85), 2, "land")
         self.fin(p, 0, -n + 9.4, 7.6, 1.9, 9.8, 6.2, 4.6, WHITE, 0, .30)
@@ -581,7 +744,7 @@ class Cargo(Plane):
             self.flap("up", (s * .5, -12.2, 1.84), (s * 5.6, -11.72, 1.88), .75)
             self.light(s * 15.6, 2.0, 2.1, (.15, 1, .3) if s > 0 else (1, .1, .08), .7)
             self.light(s * 1.4, 8.6, -1.5, (1, .96, .85), 1.5, "land")
-            self.wheels(s * 1.8, .4, .52, -1.2, 2, 0, True)
+            self.wheels(s * 1.8, .4, .52, -1.2, 2, 0, True, "up")
         self.fin(p, 0, -7.6, 4.8, 1.5, 6.9, 2.6, 2.2, WHITE, 0, .18)
         self.rudder_at(0, -12.3, 2.2, .95, 4.2, .02, WHITE, .09)
         self.light(0, -12.8, 1.8, (1, 1, 1), 1.8, "strobe")
@@ -622,7 +785,7 @@ class Warbird(Plane):
             for z, up in ((.30, 1), (-.62, -1)):
                 self.badge(s * 4.1, .35, -.02 if up > 0 else -.40, .55, up)
             self.light(s * 6.2, .5, .06, (.15, 1, .3) if s > 0 else (1, .1, .08), .45)
-            self.wheels(s * 1.15, .9, .36, -.4, 1, 0, True)
+            self.wheels(s * 1.15, .9, .36, -.4, 1, 0, True, "out")
         self.fin(p, 0, -3.5, 1.5, .4, 1.75, .55, .75, WHITE, 0, .06)
         self.rudder_at(0, -4.88, .30, .42, 1.35, .0, WHITE, .05)
         self.light(0, 1.0, -.75, (1, .96, .85), .8, "land")
@@ -762,5 +925,6 @@ class Trainer(Plane):
         self.light(0, -4.6, 2.05, (1, .1, .08), 1.0, "strobe")
 
 
-HANGAR = [Trainer, B737, B787, B747, A380, Supersonic, Fighter, TankBuster, Bomber, Blackbird, Galaxy, Cargo, Warbird, Biplane]
+HANGAR = [Trainer, B737, A320, B787, B777, A350, B747, A380, Supersonic, Legacy, Fighter, Falcon, TankBuster, Bomber, Stratofortress, Blackbird,
+          Galaxy, Cargo, Warbird, Biplane]
 assert all(len(p) == 2 for p in PAINTS)

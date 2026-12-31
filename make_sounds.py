@@ -67,4 +67,9 @@ for i in range(int(RATE * 1.2)):
 save("splash.wav", splash)
 save("click.wav", [rnd.uniform(-1, 1) * math.exp(-420 * i / RATE) * .8 for i in range(int(RATE * .05))])
 save("chime.wav", join([tone([740, 1480], .35, 5), tone([587, 1174], .8, 4)]))
+squeal = []
+for i in range(int(RATE * .5)):
+    t = i / RATE
+    squeal.append((math.sin(6.283 * (1150 - 500 * t) * t + 2 * math.sin(90 * t)) * .35 + rnd.uniform(-1, 1) * .3) * math.exp(-7 * t) * min(1, i / 200))
+save("tyres.wav", squeal)
 print("sounds written")

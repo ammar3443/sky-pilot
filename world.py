@@ -14,7 +14,7 @@ from shapes import GLASSY, MATT, METAL, Mesh, from_arrays, hexcol
 
 NO_SHADOW = BitMask32.bit(5)        # things hidden from the shadow camera
 # paved areas besides the runways: centre x, centre y, half width, half length
-APRONS = [(105, -150, 46, 330), (41, -690, 19, 10), (41, -20, 19, 10), (41, 560, 19, 10), (105, 370, 46, 200),
+APRONS = [(105, -150, 46, 330), (41, -690, 19, 10), (75, -590, 16, 112), (41, -20, 19, 10), (41, 560, 19, 10), (105, 370, 46, 200),
           (-1218, -1400, 42, 230), (-1270, -1560, 11, 10), (-1270, -1240, 11, 10)]
 
 
@@ -144,12 +144,6 @@ class World:
                 plain.quad((196 - math.cos(a) * 25, y0, z + 11.5 + math.sin(a) * 7), (196 - math.cos(b) * 25, y0, z + 11.5 + math.sin(b) * 7),
                            (196 - math.cos(b) * 25, y1, z + 11.5 + math.sin(b) * 7), (196 - math.cos(a) * 25, y1, z + 11.5 + math.sin(a) * 7),
                            hexcol("e6e9ec"), (196, (y0 + y1) / 2, z))
-        for y in (-290, 50):
-            pass
-        for y in (-230, -140, -50, 40):
-            plain.bar((177, y, z + 5.2), (158, y - 7, z + 5.2), 3, 3, white)
-            plain.box(158, y - 7, z + 2, 1, 1, 5, steel)
-            self.solid(167, y - 3, z + 3.5, z + 7, 11, 5, "a bridge")
         # control tower
         plain.tube([(0, 5), (30, 3.6), (42, 4.2)], hexcol("d5d2c8"), axis="z", at=(170, 140, z), sides=14)
         plain.tube([(42, 5.5), (43, 7), (47.5, 8.2)], [white, hexcol("2d4a5e", GLASSY)], axis="z", at=(170, 140, z), sides=10, smooth=False)
