@@ -42,6 +42,7 @@ from cockpit import WORDS, Cabin, Cockpit, make_room  # noqa: E402
 from fleet import FIRST, GROUPS, HANGAR  # noqa: E402
 from layout import GROUND  # noqa: E402
 from lens import Lens  # noqa: E402
+from raid import Raid  # noqa: E402
 from shapes import Mesh, hexcol  # noqa: E402
 from town import Town  # noqa: E402
 from weapons import Arms  # noqa: E402
@@ -126,6 +127,7 @@ class Game(ShowBase):
         self.cabin = Cabin(self.room, self.font)
         self.town = Town(self)
         self.arms = Arms(self)
+        self.raid = Raid(self)
         self.lens = Lens(self)
         self._glass()
         self.state = "title"
@@ -140,7 +142,7 @@ class Game(ShowBase):
                         ("g", lambda: self.press("gear")), ("f", lambda: self.press("flaps")), ("l", lambda: self.press("lights")),
                         ("e", lambda: self.press("engine")), ("b", lambda: self.press("brake")), ("p", lambda: self.press("pilot")), ("n", self.on_nose), ("k", lambda: self.press("spoilers")),
                         ("arrow_left", lambda: self.pick(-1)), ("arrow_right", lambda: self.pick(1)),
-                        ("tab", self.pick_group), ("arrow_up", lambda: self.pick_colour(1)), ("arrow_down", lambda: self.pick_colour(-1)),
+                        ("tab", self.pick_group), ("q", self.on_raid), ("arrow_up", lambda: self.pick_colour(1)), ("arrow_down", lambda: self.pick_colour(-1)),
                         ("mouse1", self.on_click), ("mouse1-up", self.on_release)):
             self.accept(key, fn)
         for i in range(len(CAMERAS)):
@@ -335,7 +337,7 @@ class Game(ShowBase):
     def _sounds(self):
         names = ("engine", "jet", "pop", "ring", "boing", "win", "crash", "splash", "click", "chime",
                  "say_pullup", "say_stall", "say_gear", "say_bank", "say_sink", "say_overspeed",
-                 "tyres", "rain", "thunder", "gun", "missile", "boom", "collapse", "crumble", "crunch", "say_mayday", "say_traffic", "say_cleared", "say_c100", "say_c50", "say_c30", "say_c20", "say_c10")
+                 "tyres", "rain", "thunder", "gun", "missile", "boom", "siren", "say_raid", "collapse", "crumble", "crunch", "say_mayday", "say_traffic", "say_cleared", "say_c100", "say_c50", "say_c30", "say_c20", "say_c10")
         self.snd = {n: self.loader.loadSfx(Filename.fromOsSpecific(self.tex.path(n + ".wav"))) for n in names}
         self.muted = False
         for n in ("engine", "jet", "rain"):
@@ -399,6 +401,7 @@ class Game(ShowBase):
                 ("Weather", WEATHER[self.weather][0], lambda s: setattr(self, "weather", (self.weather + s) % len(WEATHER))),
                 ("Crashes", "On" if self.crashes else "Off, just bounce", flip("crashes")),
                 ("Other planes", "On" if self.others else "Off", flip("others")),
+                ("Enemy raid", "On" if hasattr(self, "raid") and self.raid.on else "Off", lambda s: self.raid.stop() if self.raid.on else self.raid.switch() if self.came_from == "fly" else None),
                 ("Graphics", "Best" if self.high else "Faster", lambda s: self.set_quality(not self.high)),
                 ("Sound", "Off" if self.muted else "On", flip("muted")),
                 ("Screen", "Full" if self.big else "Window", lambda s: self.set_fullscreen(not self.big)),
@@ -592,6 +595,10 @@ class Game(ShowBase):
                 self.gear_mine = True
                 self.say("Wheels down" if self.gear_down else "Wheels up", 1.2)
 
+    def on_raid(self):
+        if self.state == "fly" and not self.crashed:
+            self.raid.switch()
+
     def on_nose(self):
         if hasattr(self.plane, "nose") and self.state == "fly" and self.ground and self.speed < 1:
             self.nose = not self.nose
@@ -670,6 +677,7 @@ class Game(ShowBase):
         self.plane.mend()
         if hasattr(self, "arms"):
             self.arms.clear()
+            self.raid.again()
         self.sore, self.leak, self.roll_speed, self.may_back = {}, 0.0, 0.0, False
         self.pos = Vec3(START[0], START[1], GROUND + self.plane.wheel)
         self.h = self.p = self.r = 0.0
@@ -1252,6 +1260,7 @@ class Game(ShowBase):
                 self.mouse_moves(dt)
                 self.fly(dt)
             self.arms.update(dt)
+            self.raid.update(dt)
             self.move_bits(dt)
             self.shake *= max(0, 1 - dt * 2.2)
             for q in self.loose:
@@ -1386,6 +1395,7 @@ class Game(ShowBase):
             t.hide() if inside else t.show()
         self.h_keys.setText("W faster   S slower   F flaps   G wheels   L lights   K air brakes   P autopilot   T time of day   Esc settings")
         self.arms.signs(name if not self.crashed else "")
+        self.raid.signs(name)
         self.h_warn.setText(self.warning if self.t % .5 < .32 else "")
         self.msg_left -= dt
         if self.msg_left <= 0:

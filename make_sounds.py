@@ -116,4 +116,10 @@ for i in range(int(RATE * 2.2)):
     low += (rnd.uniform(-1, 1) - low) * .045
     bang.append(low * 4.6 * math.exp(-2.0 * t) + rnd.uniform(-1, 1) * .6 * math.exp(-22 * t))
 save("boom.wav", bang)
+phase, siren = 0.0, []
+for i in range(int(RATE * 3.2)):
+    t = i / RATE
+    phase += 2 * math.pi * (430 + 190 * math.sin(2 * math.pi * t / 1.6 - 1.57)) / RATE
+    siren.append(.30 * (math.sin(phase) + .35 * math.sin(2 * phase) + .2 * math.sin(3 * phase)) * min(1, t * 6, (3.2 - t) * 2))
+save("siren.wav", siren)
 print("sounds written")

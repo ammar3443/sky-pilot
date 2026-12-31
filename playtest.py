@@ -1,6 +1,7 @@
 """Plays the game by itself, without a window or sound.
    python playtest.py planes 0,1,2 (or 2/8: the second of eight parts; also pieces and weapons)
-   python playtest.py rules (or easy, alarms, airport, menus, damage, collapse, weather)   python playtest.py tour 737"""
+   python playtest.py rules (or easy, alarms, airport, menus, damage, collapse, weather)   python playtest.py tour 737
+   python playtest.py raid rules (or raid F-15: a robot pilot fights all the waves)"""
 import math
 import sys
 
@@ -222,6 +223,112 @@ def weapons(which):
         g.reset()
         assert not A.flying and not A.shots
         g.world.mend()
+
+
+def fight(seconds, until, shoot=True):
+    """A simple robot pilot: turns to the nearest enemy and shoots when it is in front."""
+    R, t = g.raid, 0
+    while t < seconds and not until():
+        alive = [e for e in R.enemies if not e.falling]
+        keys = {"space": g.speed < 75}
+        if alive and not g.crashed:
+            e = min(alive, key=lambda e: (e.pos - g.pos).length())
+            d = e.pos - g.pos
+            side = (math.degrees(math.atan2(-d.x, d.y)) - g.h + 180) % 360 - 180
+            up = math.degrees(math.atan2(d.z, max(1, d.xy.length())))
+            keys.update(left=side > 4, right=side < -4, up=g.p < up - 2 or g.above < 70, down=g.p > up + 2 and g.above > 110)
+            keys.update(d=shoot and g.arms.lock is e, a=shoot and abs(side) < 5)
+        run(.1, **keys)
+        t += .1
+    return t
+
+
+def raid(part):
+    from panda3d.core import Vec3
+    R = g.raid
+    if part == "rules":
+        choose(who("Boeing 737"))
+        air(0, 0, 400, 0)
+        g.on_raid()
+        assert not R.on, "a raid without weapons"
+        choose(who("F-15"))
+        g.on_raid()
+        run(5)
+        assert R.on and not R.enemies and "say_raid" in seen, "they came while the player was parked"
+        air(0, -500, 400, 0)
+        assert run(6, lambda: R.enemies) and len(R.enemies) == 2
+        # stopping takes everything away again
+        run(4)
+        g.on_raid()
+        run(.2)
+        assert not R.on and not R.enemies and not R.bullets and not [q for q in g.arms.targets if getattr(q, "enemy", False)]
+        # they are dangerous, but slowly: a player who only flies straight has time
+        g.on_raid()
+        air(0, -500, 400, 0)
+        assert R.on, "a restart must keep the raid"
+        t, first = 0, 0
+        while t < 170 and not g.crashed:
+            run(1, left=True, up=g.p < 0)
+            g.pos.z = max(g.pos.z, 300)
+            t += 1
+            first = first or (t if any(g.plane.hurt.values()) else 0)
+        print("turning without shooting: first damage after", first, "s, lost after", t if g.crashed else "more than %d" % t, "s")
+        assert first >= 8 and (not g.crashed or t > 25), "too hard"
+        g.reset()
+        assert R.on and not R.enemies and not R.bullets and not any(g.plane.hurt.values())
+        # enough hits bring the plane down; the same wave comes back
+        air(0, -500, 400, 0)
+        run(4)
+        for _ in range(100):
+            if not g.crashed:
+                R.hurt(Vec3(g.pos))
+                run(.05)
+        assert g.crashed, "cannot lose"
+        run(3)
+        g.reset()
+        assert R.on and not g.crashed
+        # with crashes off the plane only gets cracks
+        g.crashes = False
+        air(0, -500, 400, 0)
+        run(4)
+        for _ in range(150):
+            R.hurt(Vec3(g.pos))
+            run(.03)
+        assert not g.crashed and max(g.plane.hurt.values()) == 1, "easy mode is not easy"
+        g.crashes = True
+        g.on_raid()
+        # enemies never fly into the ground or a building by themselves
+        choose(who("F-15"))
+        g.on_raid()
+        air(700, -200, 260, 0)
+        low = 1e9
+        for _ in range(500):
+            run(.1, left=True)
+            g.pos.x, g.pos.y, g.pos.z, g.p = 700, -200, 260, 0
+            g.plane.mend()
+            R.steps = 0
+            for e in R.enemies:
+                if not e.falling:
+                    low = min(low, e.pos.z - g.top_of(e.pos.x, e.pos.y))
+        print("lowest enemy over the city: %.0f m" % low)
+        assert low > 8.5, "an enemy touched a building"
+        return
+    # the robot pilot fights all five waves
+    choose(who(part))
+    g.on_raid()
+    air(0, -2500, 500, 0, 75)
+    lost, t = 0, 0
+    while R.on and t < 700:
+        t += fight(700 - t, lambda: g.crashed or not R.on)
+        if g.crashed:
+            lost += 1
+            air(0, -2500, 500, 0, 75)
+    print(part, "won" if not R.on else "not finished", "in", round(t), "s, shot down", R.score, "lost planes", lost, "wave", R.wave)
+    assert not R.on and "win" in seen and R.score >= 17
+    for _ in range(60):
+        g.pos.z, g.p = max(g.pos.z, 400), 0
+        run(1)
+    assert not R.enemies and not R.chutes and not R.bullets, (R.enemies, R.chutes)
 
 
 def weather():
@@ -458,6 +565,8 @@ def some():
 
 if job in ("planes", "pieces", "weapons"):
     {"planes": planes, "pieces": pieces, "weapons": weapons}[job](some())
+elif job == "raid":
+    raid(sys.argv[2])
 elif job != "tour":
     {"rules": rules, "easy": easy, "alarms": alarms, "airport": airport, "menus": menus, "damage": damage, "collapse": collapse, "weather": weather}[job]()
 else:

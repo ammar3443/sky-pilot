@@ -157,7 +157,8 @@ class Arms:
     def seek(self, fwd, wide, far, rafts=True):
         """The practice target closest to straight ahead."""
         best, found = math.cos(math.radians(wide)), None
-        for q in self.targets:
+        enemies = [q for q in self.targets if getattr(q, "enemy", False) and q.gone <= 0]
+        for q in enemies or self.targets:       # enemies come before practice targets
             v = q.pos - self.g.pos
             d = v.length()
             if q.gone <= 0 and 5 < d < far and (rafts or not q.raft) and v.dot(fwd) / d > best:
@@ -237,11 +238,12 @@ class Arms:
         g.play("splash" if what == "the water" else "boom", .25 + .75 * near)
         g.shake = max(g.shake, .8 * near ** 6)
         if what == "target":
-            self.score += 1
             thing.blow()
             for _ in range(16):
                 g.chip(Vec3(p), random.choice([hexcol("ff5a14"), hexcol("f4f4f0")]), random.uniform(.2, .8), 24, 3)
-            g.say("Great shot!  %d target%s" % (self.score, "" if self.score == 1 else "s"), 2)
+            if not getattr(thing, "enemy", False):
+                self.score += 1
+                g.say("Great shot!  %d target%s" % (self.score, "" if self.score == 1 else "s"), 2)
         elif thing:
             g.world.smash(g, thing, p, go, energy)
         if what == "the ground":
@@ -281,7 +283,8 @@ class Arms:
     def update(self, dt):
         g = self.g
         for q in self.targets:
-            q.update(g.t, dt)
+            if not getattr(q, "enemy", False):
+                q.update(g.t, dt)
         for s in list(self.shots):
             np, v, left = s
             s[2] = left - dt
@@ -293,7 +296,7 @@ class Arms:
                 p, what, thing = hit
                 if what == "target":
                     self.holes[thing] = self.holes.get(thing, 0) + 1
-                    if self.holes[thing] >= 5:
+                    if self.holes[thing] >= getattr(thing, "tough", 5):
                         self.holes[thing] = 0
                         self.boom(p, what, thing, 4, 0, v)
                 elif thing:
@@ -363,7 +366,7 @@ class Arms:
         if g.state != "fly" or g.crashed or not (p.guns or p.missile_at or p.bomb_at):
             self.words.setText("")
             return
-        self.words.setText("   ".join(w for w, on in (("Hold A: guns", p.guns), ("D: missile", p.missile_at), ("V: bomb", p.bomb_at)) if on))
+        self.words.setText("   ".join(w for w, on in (("Hold A: guns", p.guns), ("D: missile", p.missile_at), ("V: bomb", p.bomb_at), ("Q: raid" if not g.raid.on else "Q: stop the raid", p.guns or p.missile_at)) if on))
         if view not in ("Behind", "Cockpit", "Nose"):
             return
         fwd = self.ways()
