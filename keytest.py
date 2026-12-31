@@ -1,5 +1,8 @@
-"""Opens the real window and sends it real key presses (only to this window)."""
+"""Opens the real window and sends it real key presses and mouse clicks (only to this window)."""
 import ctypes
+
+from panda3d.core import MouseButton, Point2
+
 import main
 
 g = main.Game()
@@ -22,19 +25,79 @@ def tap(vk):
     key(vk); frames(3); key(vk, False); frames(3)
 
 
+class Pointer:
+    """Stands in for the mouse, so that somebody using the real one cannot upset the test."""
+    def __init__(self, real):
+        self.real, self.x, self.y, self.down = real, 0, 0, False
+
+    def hasMouse(self):
+        return True
+
+    def getMouseX(self):
+        return self.x
+
+    def getMouseY(self):
+        return self.y
+
+    def isButtonDown(self, b):
+        return self.down if b == MouseButton.one() else self.real.isButtonDown(b)
+
+
+def mouse(action, press=None):
+    """Points at a cockpit control; press: click, hold (drag down) or None."""
+    np = next(n for a, n, _ in g.inside.controls if a == action)
+    spot, p = Point2(), g.mouseWatcherNode
+    g.room_lens.project(np.getPos(g.room_cam), spot)
+    p.x, p.y = spot.x, spot.y
+    frames(3)
+    if press:
+        p.down = True
+        g.messenger.send("mouse1")
+        frames(3)
+        if press == "hold":
+            for _ in range(10):
+                p.y -= .04
+                frames(1)
+        p.down = False
+        g.messenger.send("mouse1-up")
+        frames(3)
+
+
+g.mouseWatcherNode = Pointer(g.mouseWatcherNode)
 frames(20)
 size = (g.win.getXSize(), g.win.getYSize())
 assert size == (g.pipe.getDisplayWidth(), g.pipe.getDisplayHeight()), size
-tap(0x27); assert g.plane.name == "Passenger jet", g.plane.name
-tap(0x26); assert g.paint == 2, g.paint
-tap(0x25); assert g.plane_i == 0
+assert g.plane.name == "Boeing 737"
+tap(0x27); assert g.plane.name == "Boeing 787 Dreamliner", g.plane.name
+was = g.paint
+tap(0x26); assert g.paint != was
+tap(0x25); assert g.plane_i == 1
+tap(ord("X")); assert not g.crashes
+tap(ord("X")); assert g.crashes
 tap(0x20); assert g.state == "fly"
 key(0x20); frames(90); assert g.throttle > .4 and g.speed > 3, (g.throttle, g.speed)
 key(0x20, False); frames(3)
-key(0x27); frames(20); assert g.steer == 1 and g.h < 0; key(0x27, False); frames(3); assert g.steer == 0
+key(0x27); frames(20); assert g.steer > .5 and g.h < 0, (g.steer, g.h)
+key(0x27, False); frames(150); assert abs(g.steer) < .05, g.steer
+g.pos.z, g.ground, g.speed = 400, False, 60        # up in the air for the rest
+tap(ord("F")); assert g.flaps == 1
+tap(ord("L")); assert not g.lights
 tap(ord("C")); assert g.cam_i == 1
+frames(30)
+mouse("flaps"); assert "Flaps" in g.h_tip.getText(), "no label: " + g.h_tip.getText()
+mouse("flaps", "click"); assert g.flaps == 2, g.flaps
+mouse("lights", "click"); assert g.lights
+mouse("gear", "click"); assert g.gear_down and g.gear_mine
+mouse("engine", "click"); assert not g.engine
+mouse("engine", "click"); assert g.engine
+mouse("sign", "click"); assert g.sign
+was = g.throttle
+mouse("throttle", "hold"); assert g.throttle < was - .2, (was, g.throttle)
+mouse("pilot", "click"); assert g.autopilot
 tap(ord("6")); assert g.cam_i == 5
 tap(0x1B); assert g.state == "pause"
 tap(ord("H")); assert g.state == "title"
-tap(ord("F")); frames(10); assert g.win.getXSize() == 1280, g.win.getXSize()
-print("keys ok, full screen", size, "engine sound playing:", g.snd["engine"].status() == 2, g.win.getGsg().getDriverRenderer())
+tap(0x7A); frames(10); assert g.win.getXSize() == 1280, g.win.getXSize()
+import time  # noqa: E402
+t = time.time(); frames(120)
+print("keys and mouse ok, full screen", size, "sound:", g.snd["say_pullup"].length(), "s", "%.0f fps with sync" % (120 / (time.time() - t)))

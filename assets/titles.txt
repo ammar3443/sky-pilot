@@ -1,0 +1,13 @@
+qantas 5.1262
+canada 7.1869
+emirates 5.6636
+american 5.5374
+united 4.7523
+delta 4.3879
+southwest 6.0047
+british 9.4953
+lufthansa 5.7430
+singapore 11.0000
+klm 3.5654
+qatar 4.4860
+skypilot 6.2103

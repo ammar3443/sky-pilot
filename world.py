@@ -1,257 +1,418 @@
-"""The island: ground, runway, trees, houses, clouds, sea and sky."""
+"""The island: ground, sea, sky, clouds, airports, city, towns and trees, and what you can bump into."""
 import math
+import os
 import random
 
-from panda3d.core import Fog, TransparencyAttrib
+import numpy as np
+from panda3d.core import (BitMask32, BoundingSphere, CullBinManager, LODNode, Point3, SamplerState, Texture,
+                          TransparencyAttrib)
 
-from shapes import Mesh, hexcol
+import shaders
+from layout import (CELL, CELLS, CITY, CITY_BLOCK, CITY_STREET, GROUND, HALF, ROADS, RUNWAYS, SIZE, TOWN_BLOCK,
+                    TOWN_STREET, TOWNS)
+from shapes import GLASSY, MATT, METAL, Mesh, from_arrays, hexcol
 
-GROUND = 8.0            # height of the flat land around the runway
-RUNWAY_W, RUNWAY_L = 34, 620
-CELL, CELLS = 25, 144
-HALF = CELL * CELLS / 2
-PEAKS = [(-560, 820, 330, 230), (-250, 1000, 210, 180), (-880, 520, 220, 190),
-         (760, 620, 130, 220), (820, -620, 90, 260), (-800, -520, 70, 240)]
-HORIZON = (0.80, 0.93, 0.99)
-
-LAND_SPOTS = {"castle": (640, -120), "village": (-330, -330), "lighthouse": (240, -1190)}
-
-
-def smooth(t):
-    t = max(0.0, min(1.0, t))
-    return t * t * (3 - 2 * t)
-
-
-def raw_height(x, y):
-    r, a = math.hypot(x, y), math.atan2(y, x)
-    edge = 1370 + 110 * math.sin(3 * a + 1) + 60 * math.sin(5 * a + 2)
-    land = smooth((edge - r) / 230 + .3)
-    hills = 7 * math.sin(x / 130 + 1) * math.cos(y / 160) + 4 * math.sin(x / 61 + y / 83)
-    tops = sum(h * math.exp(-((x - px) ** 2 + (y - py) ** 2) / (2 * (w * .55) ** 2)) for px, py, h, w in PEAKS)
-    rough = tops * .13 * math.sin(x / 37 + y / 51) * math.cos(y / 33)
-    z = -14 + 22 * land + land * (max(-4, hills) + tops + rough)
-    flat = 1 - smooth((max(abs(x) - 70, abs(y) - 390) / 110))
-    for sx, sy in LAND_SPOTS.values():
-        flat = max(flat, (1 - smooth((math.hypot(x - sx, y - sy) - 90) / 90)) * (r < 1250))
-    return z + (GROUND - z) * flat
+NO_SHADOW = BitMask32.bit(5)        # things hidden from the shadow camera
+# paved areas besides the runways: centre x, centre y, half width, half length
+APRONS = [(105, -150, 46, 330), (41, -690, 19, 10), (41, -20, 19, 10), (41, 560, 19, 10), (105, 370, 46, 200),
+          (-1218, -1400, 42, 230), (-1270, -1560, 11, 10), (-1270, -1240, 11, 10)]
 
 
 class World:
-    def __init__(self, parent):
+    def __init__(self, parent, texture):
         self.root = parent.attachNewNode("world")
         self.rnd = random.Random(7)
-        self.heights = [[raw_height(-HALF + i * CELL, -HALF + j * CELL)
-                         for j in range(CELLS + 1)] for i in range(CELLS + 1)]
-        self._ground()
-        self._runway()
-        self._scenery()
+        self.texture = texture
+        self.h = np.load(texture.path("height.npy"))
+        self.rows = self.h.tolist()         # plain lists are quicker for single look-ups
+        self.solids, self.boxes = {}, 0
+        self._land()
+        self._airports()
+        self._buildings()
+        self._trees()
+        self._sea()
         self._clouds()
-        self._sea_and_sky(parent)
+        self._sky(parent)
 
-    def height(self, x, y):
-        """Height of the ground (or the sea, 0) under a point."""
+    # ---------- questions the game asks ----------
+
+    def ground(self, x, y):
         fx, fy = (x + HALF) / CELL, (y + HALF) / CELL
         i, j = int(math.floor(fx)), int(math.floor(fy))
         if not (0 <= i < CELLS and 0 <= j < CELLS):
-            return 0.0
-        u, v, h = fx - i, fy - j, self.heights
-        a, b, c, d = h[i][j], h[i + 1][j], h[i + 1][j + 1], h[i][j + 1]
-        z = a + (b - a) * u + (c - b) * v if u >= v else a + (c - d) * u + (d - a) * v
-        return max(0.0, z)
+            return -45.0
+        u, v, low, high = fx - i, fy - j, self.rows[j], self.rows[j + 1]
+        a, b, c, d = low[i], low[i + 1], high[i + 1], high[i]
+        return a + (b - a) * u + (c - b) * v if u >= v else a + (c - d) * u + (d - a) * v
+
+    def height(self, x, y):
+        """Height of the ground, or of the sea (0)."""
+        return max(0.0, self.ground(x, y))
 
     def slope(self, x, y):
-        return max(abs(self.height(x + 8, y) - self.height(x - 8, y)),
-                   abs(self.height(x, y + 8) - self.height(x, y - 8))) / 16
+        return max(abs(self.height(x + 10, y) - self.height(x - 10, y)),
+                   abs(self.height(x, y + 10) - self.height(x, y - 10))) / 20
 
     @staticmethod
     def on_runway(x, y):
-        return abs(x) < RUNWAY_W / 2 + 6 and abs(y) < RUNWAY_L / 2 + 20
+        return any(abs(x - cx) < w + 4 and abs(y - cy) < l + 15 for cx, cy, w, l in RUNWAYS)
 
-    def _ground(self):
-        m, h = Mesh(), self.heights
-        sand, rock, snow = (246, 220, 150), (142, 128, 120), (252, 254, 255)
-        greens = [(112, 196, 84), (98, 183, 76), (126, 206, 92)]
+    def solid(self, x, y, z0, z1, w, l=None, name="a building"):
+        """Something you can crash into: a box, or a round thing if l is left out."""
+        thing = (x, y, z0, z1, w, l, name)
+        reach = l if l is not None else w
+        for i in range(int((x - w) // 50), int((x + w) // 50) + 1):
+            for j in range(int((y - reach) // 50), int((y + reach) // 50) + 1):
+                self.solids.setdefault((i, j), []).append(thing)
+        self.boxes += 1
 
-        def colour(z, steep, x, y):
-            if z < 3.2:
-                base = sand
-            elif z > 195 + 14 * math.sin(x / 40 + y / 30):
-                base = snow
-            elif z > 105 + 16 * math.sin(x / 50) or steep > .95:
-                base = rock
-            else:
-                base = greens[int(1.5 + 1.49 * math.sin(x / 90 + math.sin(y / 70) * 2))]
-            k = self.rnd.uniform(.95, 1.03)
-            return tuple(min(255, int(c * k)) for c in base) + (255,)
+    def hit(self, x, y, z):
+        """What is at this point? None if nothing."""
+        for sx, sy, z0, z1, w, l, name in self.solids.get((int(x // 50), int(y // 50)), ()):
+            if z0 <= z <= z1:
+                if l is None:
+                    if (x - sx) ** 2 + (y - sy) ** 2 < w * w:
+                        return name
+                elif abs(x - sx) < w and abs(y - sy) < l:
+                    return name
+        return None
 
-        for i in range(CELLS):
-            for j in range(CELLS):
-                x, y = -HALF + i * CELL, -HALF + j * CELL
-                a, b, c, d = h[i][j], h[i + 1][j], h[i + 1][j + 1], h[i][j + 1]
-                if max(a, b, c, d) < -10:
+    # ---------- building it ----------
+
+    def _land(self):
+        h = self.h.copy()
+        c = np.linspace(-HALF, HALF, CELLS + 1, dtype=np.float32)
+        X, Y = np.meshgrid(c, c)
+        for cx, cy, w, l in RUNWAYS + APRONS:       # sink the grass a little under the paving
+            h[(np.abs(X - cx) < w - 1) & (np.abs(Y - cy) < l - 1)] -= .5
+        n = 32
+        i, j = np.meshgrid(np.arange(n), np.arange(n))
+        a = (j * (n + 1) + i).ravel()
+        index = np.column_stack([a, a + 1, a + n + 2, a, a + n + 2, a + n + 1]).ravel()
+        land = self.root.attachNewNode("land")
+        for q in range(0, CELLS, n):
+            for p in range(0, CELLS, n):
+                z = h[q:q + n + 1, p:p + n + 1]
+                if z.max() < -40:
                     continue
-                A, B = (x, y, a), (x + CELL, y, b)
-                C, D = (x + CELL, y + CELL, c), (x, y + CELL, d)
-                for tri, zs in (((A, B, C), (a, b, c)), ((A, C, D), (a, c, d))):
-                    m.tri(*tri, colour(sum(zs) / 3, (max(zs) - min(zs)) / CELL, x, y))
-        m.node(self.root, "ground")
+                pos = np.column_stack([X[q:q + n + 1, p:p + n + 1].ravel(), Y[q:q + n + 1, p:p + n + 1].ravel(), z.ravel()])
+                from_arrays(pos, (0, 0, 1), 255, land, "land", index)
+        land.setShader(shaders.make(shaders.LAND_V, shaders.LAND_F))
+        land.hide(NO_SHADOW)
 
-    def _runway(self):
-        m, z = Mesh(), GROUND + .1
+    def _airports(self):
+        pave = shaders.make(shaders.LAND_V, shaders.PAVE_F)
 
-        def patch(x, y, w, d, col, up=0.0):
-            m.quad((x - w / 2, y - d / 2, z + up), (x + w / 2, y - d / 2, z + up),
-                   (x + w / 2, y + d / 2, z + up), (x - w / 2, y + d / 2, z + up), col)
-        white = hexcol("ffffff")
-        patch(0, 0, RUNWAY_W, RUNWAY_L, hexcol("565d6b"))
-        patch(52, -170, 70, 90, hexcol("6d7482"))
-        for s in (-1, 1):
-            patch(s * (RUNWAY_W / 2 - 1.5), 0, 1, RUNWAY_L - 10, white, .06)
+        def slab(cx, cy, w, l, up, name):
+            m = Mesh()
+            for k in range(int(math.ceil(l / 50))):
+                y0 = cy - l + 2 * l * k / math.ceil(l / 50)
+                y1 = cy - l + 2 * l * (k + 1) / math.ceil(l / 50)
+                m.quad((cx - w, y0, up), (cx + w, y0, up), (cx + w, y1, up), (cx - w, y1, up), hexcol("888888"))
+            np_ = m.node(self.root, name)
+            np_.setShader(pave)
+            np_.hide(NO_SHADOW)
+            return np_
+        for a in APRONS:
+            slab(*a, GROUND + .06, "apron").setShaderInput("look", (0, 0, 0, 0))
+        for k, (cx, cy, w, l) in enumerate(RUNWAYS):
+            np_ = slab(cx, cy, w, l, GROUND + .10, "runway")
+            np_.setDepthOffset(1)
+            np_.setShaderInput("look", (1, 0, 0, 0))
+            np_.setShaderInput("box", (cx - w, cy - l, cx + w, cy + l))
+            np_.setShaderInput("decalTex", self.texture("runway%d.jpg" % (k + 1), aniso=16))
+
+        lamp = Mesh()
+        for cx, cy, w, l in RUNWAYS:
+            for k in range(int(l * 2 / 50) + 1):
+                for s in (-1, 1):
+                    lamp.ball(cx + s * (w + 1.5), cy - l + k * 50, GROUND + .35, .28, hexcol("fff3c8"), 4, 6)
+            for s, colour in ((-1, "46ff7a"), (1, "ff4a3c")):
+                for k in range(9):
+                    lamp.ball(cx + (k - 4) * w / 4, cy + s * (l + 2), GROUND + .35, .3, hexcol(colour), 4, 6)
+        lamp.node(self.root, "lamps").setShaderInput("look", (3, 0, 0, 0))
+
+        m, plain, z = Mesh(), Mesh(), GROUND
+        white, steel = hexcol("d9dcdf"), hexcol("9aa3ad", METAL)
+        # terminal: long glass front, curved roof and bridges to the planes
+        m.box(196, -120, z + 6, 40, 330, 12, hexcol("c3c8cc"))
+        self.solid(196, -120, z, z + 19, 24, 166, "the terminal")
+        for k in range(22):
+            y0, y1 = -290 + k * 15.45, -290 + (k + 1) * 15.45
+            for i in range(8):
+                a, b = math.pi * i / 8, math.pi * (i + 1) / 8
+                plain.quad((196 - math.cos(a) * 25, y0, z + 11.5 + math.sin(a) * 7), (196 - math.cos(b) * 25, y0, z + 11.5 + math.sin(b) * 7),
+                           (196 - math.cos(b) * 25, y1, z + 11.5 + math.sin(b) * 7), (196 - math.cos(a) * 25, y1, z + 11.5 + math.sin(a) * 7),
+                           hexcol("e6e9ec"), (196, (y0 + y1) / 2, z))
+        for y in (-290, 50):
+            pass
+        for y in (-230, -140, -50, 40):
+            plain.bar((177, y, z + 5.2), (158, y - 7, z + 5.2), 3, 3, white)
+            plain.box(158, y - 7, z + 2, 1, 1, 5, steel)
+            self.solid(167, y - 3, z + 3.5, z + 7, 11, 5, "a bridge")
+        # control tower
+        plain.tube([(0, 5), (30, 3.6), (42, 4.2)], hexcol("d5d2c8"), axis="z", at=(170, 140, z), sides=14)
+        plain.tube([(42, 5.5), (43, 7), (47.5, 8.2)], [white, hexcol("2d4a5e", GLASSY)], axis="z", at=(170, 140, z), sides=10, smooth=False)
+        plain.tube([(47.5, 8.6), (49, 8.6), (50, 2), (58, .15)], [white, white, hexcol("c0392b")], axis="z", at=(170, 140, z), sides=10, smooth=False)
+        self.solid(170, 140, z, z + 50, 8, None, "the control tower")
+
+        def hangar(x, y, w, l, high, colour, door=-1):
+            for i in range(12):
+                a, b = math.pi * i / 12, math.pi * (i + 1) / 12
+                p = (math.cos(a), math.sin(a)), (math.cos(b), math.sin(b))
+                plain.quad((x - l, y + p[0][0] * w, z + p[0][1] * high), (x - l, y + p[1][0] * w, z + p[1][1] * high),
+                           (x + l, y + p[1][0] * w, z + p[1][1] * high), (x + l, y + p[0][0] * w, z + p[0][1] * high), colour, (x, y, z))
+                for s in (-1, 1):
+                    plain.tri((x + s * l, y, z), (x + s * l, y + p[0][0] * w, z + p[0][1] * high),
+                              (x + s * l, y + p[1][0] * w, z + p[1][1] * high), hexcol("b9bfc4"), (x, y, z))
             for k in range(6):
-                patch(-12.5 + k * 5, s * (RUNWAY_L / 2 - 22), 2.6, 26, white, .06)
-        for y in range(-240, 241, 40):
-            patch(0, y, 1.6, 20, white, .06)
-        np = m.node(self.root, "runway")
-        np.setDepthOffset(2)
+                plain.box(x + door * (l + .15), y + (k - 2.5) * w * .24, z + high * .36, .3, w * .235, high * .72,
+                          hexcol("6f7a84" if k % 2 else "7b8690"))
+            self.solid(x, y, z, z + high, l, w, "a hangar")
+        for y in (240, 320, 400, 480):
+            hangar(176, y, 30, 24, 21, hexcol("8fa3b3" if y % 160 else "a9b4bc"))
+        for y in (-1590, -1520, -1450, -1380, -1310, -1240):
+            hangar(-1148, y, 21, 20, 13, hexcol("6d7355"))
+        # windsocks, fuel tanks and parked trucks
+        for x, y in ((-42, -560), (-42, 420), (-1330, -1700)):
+            plain.box(x, y, z + 3.5, .25, .25, 7, white)
+            plain.tube([(0, .9), (1.4, .8), (2.8, .68), (4.2, .55)], [hexcol("ff6a13", MATT), white, hexcol("ff6a13", MATT)],
+                       at=(x, y, z + 7), sides=10, smooth=False)
+        for k in range(3):
+            plain.tube([(0, 7), (9, 7), (10.5, .1)], hexcol("e4e6e6"), axis="z", at=(222 + k * 18, 200, z), sides=16, smooth=False)
+            self.solid(222 + k * 18, 200, z, z + 10, 7, None, "a fuel tank")
+        for k in range(12):
+            x, y = 148 + self.rnd.uniform(-3, 3), -285 + k * 38
+            colour = hexcol(self.rnd.choice(["f2b01e", "e8eaec", "2f6fb0", "c8402f"]))
+            plain.box(x, y, z + 1.3, 2.2, 4.2, 1.7, colour)
+            plain.box(x, y + 2.7, z + 1.1, 2.1, 1.3, 1.5, hexcol("20303c", GLASSY))
+            for sx in (-1, 1):
+                for sy in (-1.4, 2.2):
+                    plain.box(x + sx, y + sy, z + .4, .3, .8, .8, hexcol("151515", MATT))
+            self.solid(x, y + .5, z, z + 2.4, 1.2, 3, "a truck")
+        m.node(self.root, "terminal").setShaderInput("look", (2, 0, 0, 0))
+        plain.node(self.root, "airport")
 
-        b, z = Mesh(), GROUND       # hangar, tower and windsock
-        b.box(78, -170, z + 7, 34, 46, 14, hexcol("e8eef5"))
-        b.tube([(-24, 17), (24, 17)], hexcol("e5483b"), at=(78, -170, z + 13), sides=20)
-        b.tube([(-24, .1), (-24, 17), (-23.9, 17)], hexcol("e8eef5"), at=(78, -170, z + 13), sides=20)
-        b.box(60.7, -170, z + 5, 1, 30, 10, hexcol("4a5262"))
-        b.box(70, -80, z + 13, 9, 9, 26, hexcol("fff3d6"))
-        b.tube([(26, 6), (31, 9)], hexcol("e5483b"), axis="z", at=(70, -80, z), sides=8, smooth=False)
-        b.tube([(31, 9), (37, 10)], hexcol("7fd3f5"), axis="z", at=(70, -80, z), sides=8, smooth=False)
-        b.tube([(37, 11), (40, .1)], hexcol("e5483b"), axis="z", at=(70, -80, z), sides=8, smooth=False)
-        b.box(-32, -120, z + 4, .4, .4, 8, white)
-        b.tube([(0, 1.1), (2, .95), (4, .8), (6, .6)],
-               [hexcol("ff7a1a"), white, hexcol("ff7a1a")], at=(-32, -120, z + 8), sides=10)
-        for y in range(-300, 301, 50):
-            for s in (-1, 1):
-                b.ball(s * (RUNWAY_W / 2 + 3), y, z + .5, .6, hexcol("ffd84d"), 4, 6)
-        b.node(self.root, "airport")
+    def _buildings(self):
+        rnd = self.rnd
+        cx, cy, rad = CITY
+        meshes = {}
 
-    def _scenery(self):
-        m, rnd, n = Mesh(), self.rnd, 0
-        trunk = hexcol("7d5233")
-        greens = [hexcol(c) for c in ("2f8f4a", "3aa655", "24793f")]
-        while n < 620:
-            x, y = rnd.uniform(-1300, 1300), rnd.uniform(-1300, 1300)
-            z = self.height(x, y)
-            near = min(math.hypot(x - a, y - b) for a, b in LAND_SPOTS.values())
-            if not 5 < z < 110 or self.slope(x, y) > .7 or (abs(x) < 120 and abs(y) < 460) or near < 120:
+        def mesh(x, y):
+            return meshes.setdefault((int(x // 300), int(y // 300)), Mesh())
+        walls = [hexcol(c) for c in ("b9b4a8", "8f98a0", "a39382", "c9c5bb", "6f7c88", "9c8a7a", "d2d0c8", "55636f")]
+        z = GROUND
+        n = int(rad // CITY_BLOCK) + 1
+        for i in range(-n, n):
+            for j in range(-n, n):
+                bx, by = cx + (i + .5) * CITY_BLOCK, cy + (j + .5) * CITY_BLOCK
+                r = math.hypot(bx - cx, by - cy)
+                if r > rad - 40 or (i, j) in ((-2, 1), (1, -2)):      # two blocks stay as parks
+                    continue
+                centre, room = math.exp(-(r / 300) ** 2), (CITY_BLOCK - CITY_STREET) / 2 - 7
+                split = 2 if r > 130 or rnd.random() < .4 else 1
+                for a in range(split):
+                    for b in range(split):
+                        if rnd.random() < .06:
+                            continue
+                        w = room / split - (3 if split == 2 else 14)
+                        x = bx + (a - (split - 1) / 2) * room
+                        y = by + (b - (split - 1) / 2) * room
+                        w1, w2 = w * rnd.uniform(.7, .98), w * rnd.uniform(.7, .98)
+                        tall = 14 + rnd.random() ** 1.6 * 45 + centre * rnd.uniform(25, 150)
+                        m, colour = mesh(x, y), rnd.choice(walls)
+                        m.box(x, y, z + tall / 2 - 1, w1 * 2, w2 * 2, tall + 2, colour)
+                        self.solid(x, y, z, z + tall, w1, w2)
+                        top = z + tall
+                        if tall > 60 and rnd.random() < .7:
+                            up = tall * rnd.uniform(.15, .35)
+                            m.box(x, y, top + up / 2, w1 * 1.35, w2 * 1.35, up, colour)
+                            self.solid(x, y, top, top + up, w1 * .68, w2 * .68)
+                            top += up
+                            if rnd.random() < .5:
+                                m.tube([(0, .7), (rnd.uniform(14, 32), .12)], hexcol("9aa3ad", METAL), axis="z", at=(x, y, top), sides=6)
+                        roof = hexcol("77756f", MATT)
+                        m.box(x, y, z + tall + .3, w1 * 2 + .8, w2 * 2 + .8, .9, hexcol("a5a29a", MATT))
+                        for _ in range(3):
+                            m.box(x + rnd.uniform(-.55, .55) * w1, y + rnd.uniform(-.55, .55) * w2, top + 1.4,
+                                  rnd.uniform(2, 5), rnd.uniform(2, 5), 2.4, roof)
+        tiles = [hexcol(c, MATT) for c in ("a4452f", "8c3b2a", "6b4a3a", "4e5560", "95603a", "5d3b33")]
+        plaster = [hexcol(c) for c in ("efe6d3", "e2d2b4", "d8dcdf", "f3efe6", "d9b89a", "c9d3c4")]
+        for tx, ty, rad in TOWNS:
+            n = int(rad // TOWN_BLOCK) + 1
+            for i in range(-n, n):
+                for j in range(-n, n):
+                    bx, by = tx + (i + .5) * TOWN_BLOCK, ty + (j + .5) * TOWN_BLOCK
+                    if math.hypot(bx - tx, by - ty) > rad - 25:
+                        continue
+                    if (i, j) == (0, 0):        # church in the middle
+                        self._church(mesh(bx, by), bx, by, z)
+                        continue
+                    for k in range(6):
+                        if rnd.random() < .12:
+                            continue
+                        x = bx + (k % 3 - 1) * 23 + rnd.uniform(-2, 2)
+                        y = by + (-19 if k < 3 else 19) + rnd.uniform(-2, 2)
+                        self._house(mesh(x, y), x, y, z, rnd.uniform(4.6, 6.5), rnd.uniform(4, 5.4),
+                                    rnd.choice((3.4, 6.2)), rnd.choice(plaster), rnd.choice(tiles))
+        city = self.root.attachNewNode("city")
+        for m in meshes.values():
+            if m.count:
+                m.node(city, "blocks")
+        city.setShaderInput("look", (2, 0, 0, 0))
+
+    def _house(self, m, x, y, z, w, l, high, wall, tile):
+        m.box(x, y, z + high / 2 - .5, w * 2, l * 2, high + 1, wall)
+        e, up, top = .7, z + high, z + high + l * .72       # pitched roof with eaves
+        a = [(x - w - e, y - l - e, up - .3), (x + w + e, y - l - e, up - .3), (x + w + e, y + l + e, up - .3), (x - w - e, y + l + e, up - .3)]
+        ridge = [(x - w - e, y, top), (x + w + e, y, top)]
+        inside = (x, y, up)
+        m.quad(a[0], a[1], ridge[1], ridge[0], tile, inside)
+        m.quad(a[3], a[2], ridge[1], ridge[0], tile, inside)
+        m.tri((x - w, y - l, up), (x - w, y + l, up), (x - w, y, top - .25), wall, inside)
+        m.tri((x + w, y - l, up), (x + w, y + l, up), (x + w, y, top - .25), wall, inside)
+        m.quad(*a, hexcol("6d675c", MATT), (x, y, up + 2))
+        m.box(x + w * .5, y + l * .35, top - .2, .9, .9, 2.4, hexcol("8d5a48", MATT))
+        self.solid(x, y, z, z + high + l * .4, w, l, "a house")
+
+    def _church(self, m, x, y, z):
+        stone, slate = hexcol("c8bfa9"), hexcol("4a525c", MATT)
+        self._house(m, x + 8, y, z, 14, 7, 10, stone, slate)
+        m.box(x - 12, y, z + 11, 8, 8, 22, stone)
+        m.tube([(22, 5.8), (40, .05)], slate, axis="z", at=(x - 12, y, z), sides=4, smooth=False)
+        self.solid(x - 12, y, z, z + 34, 4, 4, "the church")
+
+    def _trees(self):
+        trees = np.load(self.texture.path("trees.npy"))
+        rnd = random.Random(3)
+
+        def shape(build):
+            m = Mesh()
+            build(m)
+            return m.arrays(.2)
+        bark = hexcol("5a4634", MATT)
+
+        def pine(m, sides, layers):
+            m.tube([(-2, .45), (3, .3)], bark, axis="z", sides=5, smooth=False)
+            for k in range(layers):
+                a, b = 1.6 + 9.5 * k / layers, 2.4 + 9.5 * (k + 1.55) / layers
+                r = 3.0 * (1 - k / (layers + .7))
+                m.tube([(a, .3), (a - .35, r), (b, .04)], hexcol("38502e", MATT), axis="z", sides=sides, smooth=False)
+
+        def leafy(m, lumps, rings, sides):
+            m.tube([(-2, .55), (4.5, .35)], bark, axis="z", sides=5, smooth=False)
+            for k in range(lumps):
+                a = k * 2.2
+                off = 0 if lumps == 1 else 1.7
+                m.ball(math.cos(a) * off, math.sin(a) * off, 6 + (k % 3) * 1.3, (4.0 if lumps == 1 else 2.9) + rnd.uniform(-.3, .3),
+                       hexcol("4f6b30", MATT), rings, sides, .88)
+        near = [shape(lambda m: leafy(m, 4, 5, 7)), shape(lambda m: pine(m, 8, 5))]
+        far = [shape(lambda m: leafy(m, 1, 3, 5)), shape(lambda m: pine(m, 5, 2))]
+        forest = self.root.attachNewNode("trees")
+        forest.setShaderInput("look", (7, 0, 0, 0))
+        side = 480
+        keys = (np.floor(trees[:, 0] / side) * 1000 + np.floor(trees[:, 1] / side)).astype(int)
+        for key in np.unique(keys):
+            some = trees[keys == key]
+            ground = np.array([self.ground(x, y) for x, y in some[:, :2]], np.float32)
+            some, ground = some[ground > 3], ground[ground > 3]
+            if not len(some):
                 continue
-            n += 1
-            s, col = rnd.uniform(.9, 1.7), rnd.choice(greens)
-            m.tube([(-1, .7 * s), (4 * s, .5 * s)], trunk, axis="z", at=(x, y, z), sides=5, smooth=False)
-            if rnd.random() < .6:
-                for k in range(2):
-                    m.tube([((3 + 4 * k) * s, (4 - 1.2 * k) * s), ((10 + 4 * k) * s, .1)], col,
-                           axis="z", at=(x, y, z), sides=7, smooth=False)
-            else:
-                m.ball(x, y, z + 7 * s, 4 * s, col, 5, 7)
-        # village
-        vx, vy = LAND_SPOTS["village"]
-        roofs = [hexcol(c) for c in ("e5483b", "f08a24", "3f7fd1", "8a4fbf")]
-        for k in range(14):
-            a, r = k * 2.4, 22 + 17 * math.sqrt(k)
-            x, y, w = vx + math.cos(a) * r, vy + math.sin(a) * r, rnd.uniform(9, 13)
-            z = self.height(x, y)
-            m.box(x, y, z + 4, w, w, 9, hexcol("fff6e3"))
-            rise, q = z + 8.5, w * .62
-            m.hexa([(x - q, y - q, rise), (x + q, y - q, rise), (x + q, y + q, rise), (x - q, y + q, rise)],
-                   [(x - .1, y - q, rise + 6), (x + .1, y - q, rise + 6), (x + .1, y + q, rise + 6),
-                    (x - .1, y + q, rise + 6)], roofs[k % 4])
-            for s in (-1, 1):
-                m.box(x + s * w / 4, y, z + 5, 1.8, w + .3, 2.4, hexcol("58b8e8"))
-        # castle
-        cx, cy = LAND_SPOTS["castle"]
-        z, stone, roof = GROUND, hexcol("cfd3e2"), hexcol("6b4fd0")
-        m.box(cx, cy, z + 14, 34, 34, 28, stone)
-        for sx in (-1, 1):
-            m.box(cx + sx * 34, cy, z + 8, 4, 68, 16, stone)
-            m.box(cx, cy + sx * 34, z + 8, 68, 4, 16, stone)
-            for sy in (-1, 1):
-                at = (cx + sx * 34, cy + sy * 34, z)
-                m.tube([(-1, 8), (30, 8)], stone, axis="z", at=at, sides=12)
-                m.tube([(30, 10), (48, .1)], roof, axis="z", at=at, sides=12)
-        m.tube([(28, 9), (52, 9)], stone, axis="z", at=(cx, cy, z), sides=12)
-        m.tube([(52, 12), (76, .1)], roof, axis="z", at=(cx, cy, z), sides=12)
-        m.box(cx - 36.2, cy, z + 5, 1, 11, 11, hexcol("7d5233"))
-        # lighthouse
-        lx, ly = LAND_SPOTS["lighthouse"]
-        red, white = hexcol("e5483b"), hexcol("ffffff")
-        m.tube([(-2, 8), (9, 7.2), (18, 6.4), (27, 5.6), (36, 5)], [red, white, red, white],
-               axis="z", at=(lx, ly, GROUND), sides=14)
-        m.tube([(36, 6.5), (37, 6.5), (37, 3.6), (42, 3.6), (42, 5), (47, .1)],
-               [red, red, hexcol("ffe680"), red, red], axis="z", at=(lx, ly, GROUND), sides=14)
-        # sailing boats
-        for k in range(9):
-            a = k * .7 + .3
-            x, y = math.cos(a) * 1640, math.sin(a) * 1640
-            m.hexa([(x - 2, y - 7, -.5), (x + 2, y - 7, -.5), (x + 1, y + 8, -.5), (x - 1, y + 8, -.5)],
-                   [(x - 4, y - 9, 3), (x + 4, y - 9, 3), (x + 1, y + 12, 3), (x - 1, y + 12, 3)], hexcol("a8623a"))
-            m.hexa([(x - .2, y - 7, 5), (x + .2, y - 7, 5), (x + .2, y + 7, 5), (x - .2, y + 7, 5)],
-                   [(x - .1, y, 24), (x + .1, y, 24), (x + .1, y + .5, 24), (x - .1, y + .5, 24)],
-                   [white, hexcol("ffc928"), hexcol("ff7a9c")][k % 3])
-        m.node(self.root, "scenery")
+            centre = some[:, :2].mean(0)
+            lod = LODNode("wood")
+            wood = forest.attachNewNode(lod)
+            wood.setPos(centre[0], centre[1], ground.mean())
+            for shapes, lo, hi in ((near, 0, 1050), (far, 1050, 9000)):
+                parts = []
+                for kind in (0, 1):
+                    pick = some[:, 2] == kind
+                    if not pick.any():
+                        continue
+                    t, g = some[pick], ground[pick]
+                    p, n, c = shapes[kind]
+                    a = t[:, 4] * 6.283
+                    ca, sa = np.cos(a)[:, None], np.sin(a)[:, None]
+                    s = t[:, 3][:, None] * (1.05 if kind else 1.0)
+                    x = (p[None, :, 0] * ca - p[None, :, 1] * sa) * s + (t[:, 0] - centre[0])[:, None]
+                    y = (p[None, :, 0] * sa + p[None, :, 1] * ca) * s + (t[:, 1] - centre[1])[:, None]
+                    z = p[None, :, 2] * s + (g - ground.mean())[:, None]
+                    nx = n[None, :, 0] * ca - n[None, :, 1] * sa
+                    ny = n[None, :, 0] * sa + n[None, :, 1] * ca
+                    nz = np.broadcast_to(n[None, :, 2], nx.shape)
+                    tint = (.78 + .5 * ((t[:, 4] * 97) % 1))[:, None, None] * np.array((1, 1, 1))
+                    tint[..., 0] *= (.9 + .35 * ((t[:, 4] * 31) % 1))[:, None]
+                    col = np.broadcast_to(c[None], (len(t),) + c.shape).astype(np.float32).copy()
+                    col[..., :3] = np.clip(col[..., :3] * tint, 0, 255)
+                    parts.append((np.stack([x, y, z], -1).reshape(-1, 3), np.stack([nx, ny, nz], -1).reshape(-1, 3),
+                                  col.reshape(-1, 4).astype(np.uint8)))
+                from_arrays(*(np.concatenate(q) for q in zip(*parts)), wood, "trees")
+                lod.addSwitch(hi, lo)
+            for (x, y, kind, s, _), g in zip(some.tolist(), ground.tolist()):
+                self.solid(x, y, g - 2, g + (11.5 if kind else 9) * s, (1.6 if kind else 2.8) * s, None, "a tree")
+        self.forest = forest
+
+    def _sea(self):
+        CullBinManager.getGlobalPtr().addBin("sea", CullBinManager.BTFixed, 25)
+        tex = Texture("heights")
+        n = CELLS + 1
+        tex.setup2dTexture(n, n, Texture.TFloat, Texture.FR32)
+        tex.setRamImage(self.h.astype("<f4").tobytes())
+        tex.setWrapU(SamplerState.WMClamp)
+        tex.setWrapV(SamplerState.WMClamp)
+        tex.setMinfilter(SamplerState.FTLinear)
+        tex.setMagfilter(SamplerState.FTLinear)
+        step, many = 1500, 10
+        c = np.arange(-many, many + 1) * float(step)
+        X, Y = np.meshgrid(c, c)
+        n = 2 * many
+        i, j = np.meshgrid(np.arange(n), np.arange(n))
+        a = (j * (n + 1) + i).ravel()
+        index = np.column_stack([a, a + 1, a + n + 2, a, a + n + 2, a + n + 1]).ravel()
+        sea = from_arrays(np.column_stack([X.ravel(), Y.ravel(), np.zeros(X.size)]), (0, 0, 1), 255, self.root, "sea", index)
+        sea.setShader(shaders.make(shaders.LAND_V, shaders.SEA_F))
+        sea.setShaderInput("heightTex", tex)
+        sea.setTransparency(TransparencyAttrib.MAlpha)
+        sea.setBin("sea", 0)
+        sea.setDepthWrite(True)
+        sea.hide(NO_SHADOW)
 
     def _clouds(self):
-        m, rnd = Mesh(), self.rnd
-        for _ in range(46):
-            x, y, z = rnd.uniform(-2300, 2300), rnd.uniform(-2300, 2300), rnd.uniform(290, 470)
-            for k in range(rnd.randint(3, 6)):
-                m.ball(x + (k - 2) * 24 + rnd.uniform(-8, 8), y + rnd.uniform(-16, 16), z + rnd.uniform(-4, 8),
-                       rnd.uniform(18, 34), (255, 255, 255, 255), 6, 10, .55)
-        np = m.node(self.root, "clouds")
-        np.setTransparency(TransparencyAttrib.MAlpha)
-        np.setAlphaScale(.93)
-        self.clouds = np
+        rnd = random.Random(12)
+        sky = self.root.attachNewNode("clouds")
+        shader = shaders.make(shaders.CLOUD_V, shaders.CLOUD_F)
+        for _ in range(58):
+            a, r = rnd.uniform(0, 6.283), 6800 * math.sqrt(rnd.random())
+            x, y, z = math.cos(a) * r, math.sin(a) * r, rnd.uniform(620, 860)
+            size = rnd.uniform(.6, 1.5)
+            p, n, c = [], [], []
+            for _ in range(int(18 + 20 * size)):
+                u, v = rnd.gauss(0, 150) * size, rnd.gauss(0, 95) * size
+                reach = max(0, 1 - (u / (330 * size)) ** 2 - (v / (230 * size)) ** 2)
+                w = rnd.random() ** 1.4 * 150 * size * reach
+                s = (55 + 65 * reach) * size * rnd.uniform(.75, 1.15)
+                colour = (int(255 * min(1, w / (110 * size))), 0, rnd.randrange(256), rnd.randrange(256))
+                for qx, qy in ((-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)):
+                    p.append((u, v, w))
+                    n.append((qx, qy, s))
+                    c.append(colour)
+            np_ = from_arrays(np.array(p), np.array(n), np.array(c), sky, "cloud")
+            np_.setPos(x, y, z)
+            np_.node().setBounds(BoundingSphere(Point3(0, 0, 60), 620 * size))
+            np_.node().setFinal(True)
+        sky.setShader(shader)
+        sky.setShaderInput("puffTex", self.texture("puffs.png", repeat=False))
+        sky.setTransparency(TransparencyAttrib.MAlpha)
+        sky.setDepthWrite(False)
+        sky.hide(NO_SHADOW)
+        self.clouds = sky
 
-    def _sea_and_sky(self, parent):
-        fog = Fog("haze")
-        fog.setColor(*HORIZON)
-        fog.setLinearRange(900, 4600)
-        self.root.setFog(fog)
-        m, far = Mesh(), 6000
-        blue = (42, 157, 214, 255)
-        step = far // 12
-        for i in range(-12, 12):
-            for j in range(-12, 12):
-                m.quad((i * step, j * step, 0), ((i + 1) * step, j * step, 0),
-                       ((i + 1) * step, (j + 1) * step, 0), (i * step, (j + 1) * step, 0), blue)
-        m.node(self.root, "sea")
-        # shallow water ring round the beach
-        ring = Mesh()
-        for k in range(120):
-            pts = []
-            for q in (k, k + 1):
-                a = 2 * math.pi * q / 120
-                edge = 1370 + 110 * math.sin(3 * a + 1) + 60 * math.sin(5 * a + 2)
-                pts += [(math.cos(a) * (edge - 120), math.sin(a) * (edge - 120), .25),
-                        (math.cos(a) * (edge + 75), math.sin(a) * (edge + 75), .25)]
-            ring.quad(pts[0], pts[1], pts[3], pts[2], (98, 212, 226, 255))
-        ring.node(self.root, "shallows").setDepthOffset(1)
-
-        s, r = Mesh(), 100
-        stops = [(-90, HORIZON), (0, HORIZON), (7, (.66, .87, .99)), (25, (.36, .70, .96)), (90, (.13, .45, .87))]
-        for (e1, c1), (e2, c2) in zip(stops, stops[1:]):
-            for part in range(3):
-                def mix(t):
-                    e = math.radians(e1 + (e2 - e1) * t)
-                    return e, tuple(int(255 * (a + (b - a) * t)) for a, b in zip(c1, c2)) + (255,)
-                (ea, ca), (eb, cb) = mix(part / 3), mix((part + 1) / 3)
-                mid = tuple((p + q) // 2 for p, q in zip(ca, cb))
-                for k in range(32):
-                    a, b = 2 * math.pi * k / 32, 2 * math.pi * (k + 1) / 32
-
-                    def at(e, t):
-                        return (math.cos(e) * math.cos(t) * r, math.cos(e) * math.sin(t) * r, math.sin(e) * r)
-                    s.quad(at(ea, a), at(ea, b), at(eb, b), at(eb, a), mid)
-        self.sky = s.node(parent, "sky")
-        self.sky.setLightOff()
-        self.sky.setFogOff()
+    def _sky(self, parent):
+        m = Mesh()
+        m.ball(0, 0, 0, 100, hexcol("ffffff"), 16, 24)
+        self.sky = m.node(parent, "sky")
+        self.sky.setShader(shaders.make(shaders.SKY_V, shaders.SKY_F))
         self.sky.setTwoSided(True)
         self.sky.setDepthWrite(False)
         self.sky.setDepthTest(False)
         self.sky.setBin("background", 0)
+        self.sky.hide(NO_SHADOW)

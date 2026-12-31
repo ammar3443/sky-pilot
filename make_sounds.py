@@ -53,4 +53,18 @@ save("boing.wav", [
     * math.exp(-5 * i / RATE) for i in range(int(RATE * 0.6))])
 save("win.wav", join([tone([f, f * 1.5], 0.14, 4) for f in (523, 659, 784)]
                      + [tone([1047, 1319, 1568], 1.0, 3)]))
+low = 0.0
+boom = []
+for i in range(int(RATE * 1.6)):       # deep rumble with a crackle on top
+    low += (rnd.uniform(-1, 1) - low) * .06
+    t = i / RATE
+    boom.append(low * 3.2 * math.exp(-2.6 * t) + rnd.uniform(-1, 1) * .35 * math.exp(-9 * t))
+save("crash.wav", boom)
+wash, splash = 0.0, []
+for i in range(int(RATE * 1.2)):
+    wash += (rnd.uniform(-1, 1) - wash) * .35
+    splash.append(wash * 1.1 * min(1, i / 900) * math.exp(-3.2 * i / RATE))
+save("splash.wav", splash)
+save("click.wav", [rnd.uniform(-1, 1) * math.exp(-420 * i / RATE) * .8 for i in range(int(RATE * .05))])
+save("chime.wav", join([tone([740, 1480], .35, 5), tone([587, 1174], .8, 4)]))
 print("sounds written")

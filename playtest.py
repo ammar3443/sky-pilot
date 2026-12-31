@@ -1,117 +1,209 @@
-"""Plays the game by itself without a window: checks the flying and saves pictures.
-   python playtest.py <folder for pictures>"""
+"""Plays the game by itself, without a window or sound.
+   python playtest.py planes 0,1,2   python playtest.py rules (or easy, alarms)   python playtest.py collect 1"""
 import math
-import os
 import sys
-import time
 
-from panda3d.core import Filename, loadPrcFileData
+from panda3d.core import Point2, loadPrcFileData
 
-loadPrcFileData("", "window-type offscreen\naudio-library-name null")
 import main  # noqa: E402
 
-out = sys.argv[1]
-os.makedirs(out, exist_ok=True)
-start = time.time()
 loadPrcFileData("", "window-type offscreen\naudio-library-name null\nsync-video 0")
 g = main.Game()
-print("loaded in %.1fs" % (time.time() - start))
+seen = set()
+real_say, real_play = g.say, g.play
 
 
-def shot(name):
-    g.graphicsEngine.renderFrame()
-    g.graphicsEngine.renderFrame()
-    g.win.saveScreenshot(Filename.fromOsSpecific(os.path.join(out, name + ".png")))
+def play(name, volume=.7):
+    seen.add(name)
+    real_play(name, volume)
 
 
-def run(seconds, **keys):
+g.play = play
+
+
+def run(seconds, until=None, **keys):
     g.fake = keys
     for _ in range(int(seconds * 60)):
         g.step(1 / 60)
+        if until and until():
+            return True
+    return False
 
 
-run(.5)
-shot("00-title")
-g.on_space()
-run(1)
-shot("01-runway")
-run(9, space=True)
-assert not g.ground, "did not take off by itself with SPACE held"
-print("took off; speed %.0f, height %.0f" % (g.speed, g.pos.z), "got", g.got)
-
-before = g.h
-run(1.5, right=True)
-assert g.h < before and g.r > 0, "right arrow must turn right"
-g.set_camera(0)
-z = g.pos.z
-run(1, up=True)
-assert g.pos.z > z, "up arrow must climb"
-
-# Land on the runway: line up, glide down, brake.
-g.set_camera(0)
-g.reset()
-g.pos.z, g.ground, g.speed, g.pos.y = 25, False, 30, -330
-run(14, s=True)
-assert g.ground and g.speed < 1, "did not land and stop"
-print("landed, stopped at y=%.0f" % g.pos.y)
-shot("landed")
-
-# Fly at a mountain, dive at the sea and head out past the edge: never stuck, never under ground.
-for label, x, y, h, keys in (("mountain", -560, 400, 0, {}), ("dive", 0, -1700, 180, {"down": True}),
-                             ("edge", 1900, 0, -90, {})):
-    g.reset()
-    g.pos.x, g.pos.y, g.pos.z, g.h, g.ground, g.speed, g.throttle = x, y, 90, h, False, 60, .8
-    far = 0
-    for _ in range(40 * 60):
-        g.fake = keys
-        g.step(1 / 60)
-        far = max(far, math.hypot(g.pos.x, g.pos.y))
-        assert g.pos.z >= g.world.height(g.pos.x, g.pos.y) + 1, label + ": under the ground"
-    assert far < 2700, label + ": flew too far away"
-    print(label, "ok; furthest %.0f" % far)
-
-# Every plane: take off by itself, look through every camera, then land again.
-for p, kind in enumerate(main.HANGAR):
+def choose(i):
     g.state = "title"
-    g.set_camera(0)
-    g.choose_plane(p)
-    g.show_title(True)
-    run(1)
-    shot("p%d-title" % p)
+    g.choose_plane(i)
     g.on_space()
-    g.cam_i = 0
-    run(8, space=True)
-    assert not g.ground, kind.name + " did not take off"
-    for i, cam in enumerate(main.CAMERAS):
-        g.set_camera(i)
-        run(.8, right=i % 2 == 0, left=i % 2 == 1, up=g.pos.z < 130)
-        shot("p%d-cam%d" % (p, i + 1))
     g.set_camera(0)
+
+
+def air(x, y, z, h, speed=60, throttle=.7):
     g.reset()
-    g.pos.z, g.ground, g.speed, g.pos.y = 25, False, 30, -330
-    run(14, s=True)
-    assert g.ground and g.speed < 1, kind.name + " did not land and stop"
-    print(kind.name, "ok")
+    g.pos.x, g.pos.y, g.pos.z, g.h, g.ground = x, y, z, h, False
+    g.speed, g.throttle, g.power, g.bounce = speed, throttle, throttle, 0
 
-# An easy autopilot collects everything, which proves every target can be reached.
-g.choose_plane(2)      # the jumbo turns slowest
-g.pos.z, g.ground, g.throttle, g.speed = 60, False, .5, 50
-for n in range(60 * 60 * 15):
-    if g.best:
-        break
-    t = min(g.targets, key=lambda q: (q["np"].getPos() - g.pos).length())
-    v = t["np"].getPos() - g.pos
-    side = (math.degrees(math.atan2(-v.x, v.y)) - g.h + 180) % 360 - 180
-    close = v.length() < 160 and abs(side) > 60
-    g.fake = {} if close else {"left": side > 4, "right": side < -4, "up": v.z > 4, "down": v.z < -4}
-    g.step(1 / 60)
-assert g.best == 1, "could not collect everything: %d left" % len(g.targets)
-print("collected everything in %.1f minutes" % (n / 3600))
 
-g.set_camera(0)
-frames, start = 200, time.time()
-for _ in range(frames):
-    g.step(1 / 60)
-    g.graphicsEngine.renderFrame()
-print("%.0f frames per second" % (frames / (time.time() - start)))
-print("ALL GOOD")
+def planes(which):
+    for i in which:
+        choose(i)
+        name = g.plane.name
+        run(1)
+        assert g.ground and not g.crashed, name + ": not parked quietly"
+        assert run(22, lambda: not g.ground or g.crashed, space=True) and not g.crashed, name + ": no take-off"
+        used = g.pos.y - main.START[1]
+        assert not run(6, lambda: g.crashed, space=True), name + ": crashed after take-off"
+        assert g.above > 25, name + ": did not climb: %.0f" % g.above
+        h = g.h
+        run(2, right=True)
+        assert g.h < h and g.r > 10, name + ": right must turn right"
+        z = g.pos.z
+        run(2, up=True)
+        assert g.pos.z > z, name + ": up must climb"
+        assert not g.crashed and not g.stalled, name
+        # land: slow down and hold DOWN all the way, as a child would
+        air(0, -1500, 110, 0, 50, 0)
+        seen.clear()
+        assert run(70, lambda: g.ground or g.crashed, down=True) and not g.crashed, name + ": hard landing (%s)" % g.h_msg.getText()
+        assert g.gear_down, name + ": landed without wheels"
+        where = g.pos.y
+        assert run(25, lambda: g.speed < .5, s=True), name + ": did not stop"
+        assert "say_c10" in seen, name + ": no height call"
+        print("%-30s take-off run %4.0f m, touched down at %5.0f, stopped at %5.0f" % (name, used, where, g.pos.y))
+
+
+def rules():
+    w = g.world
+    choose(1)
+    # every kind of crash, and the pull up warning before it
+    tall = max((s for v in w.solids.values() for s in v if "building" in s[6]), key=lambda s: s[3])
+    print("aiming at", [round(k) if isinstance(k, (int, float)) else k for k in tall])
+    for label, start, keys in (("mountain", (-1750, 300, 250, 0), {}), ("city", (tall[0], tall[1] - 260, tall[3] - 25, 0), {}),
+                               ("sea", (0, -3600, 200, 180), {"down": True}), ("dive into field", (700, -200, 300, 0), {"down": True, "space": True}),
+                               ("terminal", (194, -900, 22, 0), {})):
+        air(*start)
+        seen.clear()
+        assert run(40, lambda: g.crashed, **keys), label + ": no crash"
+        said = g.h_msg.getText()
+        assert "say_pullup" in seen, label + ": no PULL UP warning"
+        run(5)
+        assert not g.crashed and g.ground and g.pos.y == main.START[1], label + ": did not start again"
+        print("%-16s %s" % (label, said))
+    trees = [s for v in w.solids.values() for s in v if s[6] == "a tree" and s[2] < 40]
+    t = trees[len(trees) // 2]
+    air(t[0], t[1] - 60, t[2] + 5, 0)
+    assert run(3, lambda: g.crashed), "flew through a tree"
+    print("tree             ", g.h_msg.getText())
+    # taxiing into a building
+    g.reset()
+    g.pos.x, g.pos.y, g.h, g.speed, g.throttle, g.power = 120, 240, -90, 15, .3, .3
+    assert run(8, lambda: g.crashed), "taxied through a hangar"
+    print("taxiing          ", g.h_msg.getText())
+
+
+def easy():
+    w = g.world
+    choose(1)
+    # crashes off: bounce for ever, never stuck under the ground
+    g.on_crashes()
+    for start in ((-1750, 300, 250, 0), (1650, -300, 60, 0), (0, -3600, 200, 180)):
+        air(*start)
+        for _ in range(60 * 45):
+            g.fake = {"down": True}
+            g.step(1 / 60)
+            assert not g.crashed
+            assert g.pos.z >= w.height(g.pos.x, g.pos.y) - 2, "under the ground"
+    g.on_crashes()
+    print("crashes off: only bounces")
+
+
+def alarms():
+    choose(1)
+    # stall and recovery
+    air(0, -2500, 700, 0, 50, 0)
+    seen.clear()
+    assert run(30, lambda: g.stalled, up=True), "never stalls"
+    assert "say_stall" in seen
+    z = g.pos.z
+    assert run(12, lambda: not g.stalled, space=True), "never recovers from a stall"
+    print("stall: lost %.0f m, recovered" % (z - g.pos.z))
+    run(4)
+    assert not g.stalled and not g.warning, g.warning
+    # ordinary flying must be free of alarms
+    air(0, 0, 300, 90, 60, .6)
+    seen.clear()
+    run(12)
+    assert not [s for s in seen if s.startswith("say_")], seen
+    # the edge of the world
+    for i in (1, 9):
+        choose(i)
+        air(4000, 0, 500, -90, g.plane.top, 1)
+        far = 0
+        for _ in range(60 * 60):
+            g.fake = {}
+            g.step(1 / 60)
+            far = max(far, math.hypot(g.pos.x, g.pos.y))
+        assert far < 5600 and not g.crashed, far
+    print("edge of the world ok")
+    # flaps shorten the take-off
+    runs = []
+    for flaps in (0, 3):
+        choose(1)
+        g.flaps = flaps
+        run(25, lambda: not g.ground, space=True, up=True)
+        runs.append(g.pos.y - main.START[1])
+    assert runs[1] < runs[0], runs
+    print("take-off run: no flaps %.0f m, full flaps %.0f m" % tuple(runs))
+    # each cockpit: every control can be seen, and works when it is pointed at
+    for i in (0, 1, 6, 12, 13):
+        choose(i)
+        air(0, 0, 500, 0)
+        g.set_camera(1)
+        run(1.5)
+        for action, np, size in g.inside.controls:
+            spot = Point2()
+            p = np.getPos(g.room_cam)
+            seen_it = p.y > 0 and g.room_lens.project(p, spot)
+            if np.getParent().getName() == "overhead":
+                continue
+            assert seen_it and abs(spot.x) < .97 and abs(spot.y) < .97, "%s: %s is out of view %s" % (g.plane.name, action, spot)
+        for action, get in (("engine", lambda: g.engine), ("lights", lambda: g.lights), ("brake", lambda: g.brake), ("sign", lambda: g.sign),
+                            ("pilot", lambda: g.autopilot), ("flaps", lambda: g.flaps), ("gear", lambda: g.gear_down)):
+            was = get()
+            g.press(action)
+            if action == "gear" and not g.plane.folds:
+                continue
+            assert get() != was, action
+        print("cockpit controls ok:", g.plane.name)
+
+
+def collect(i):
+    choose(i)
+    g.press("pilot")
+    run(25, lambda: not g.ground, space=True)
+    g.fake, crashes = {}, 0
+    for n in range(60 * 60 * 14):
+        g.step(1 / 60)
+        if g.crashed:
+            crashes += 1
+            print("autopilot crashed:", g.h_msg.getText(), "at %.0f %.0f %.0f" % tuple(g.pos))
+            run(5)
+            g.press("pilot")
+            run(25, lambda: not g.ground, space=True)
+            g.fake = {}
+        if not g.autopilot and not g.ground:
+            g.press("pilot")
+        if g.rounds:
+            break
+    assert g.rounds, "left over: %s" % g.got
+    assert crashes == 0, "%d crashes" % crashes
+    print(g.plane.name, "autopilot collected everything in %.1f minutes" % (n / 3600))
+
+
+job = sys.argv[1]
+if job == "planes":
+    planes(int(k) for k in sys.argv[2].split(","))
+elif job in ("rules", "easy", "alarms"):
+    {"rules": rules, "easy": easy, "alarms": alarms}[job]()
+else:
+    collect(int(sys.argv[2]))
+print("ALL GOOD:", *sys.argv[1:])

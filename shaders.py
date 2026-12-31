@@ -1,0 +1,381 @@
+"""The light: sun, sky, shadows, haze, water and clouds, all worked out by the graphics card."""
+from panda3d.core import Shader
+
+from layout import SIZE, SUN
+
+COMMON = """
+const vec3 SUN = normalize(vec3(%f, %f, %f));
+const float SIZE = %f;
+const vec3 SUNLIGHT = vec3(3.3, 2.95, 2.45);
+vec3 sky(vec3 d) {
+    float h = max(d.z, 0.0), s = max(dot(d, SUN), 0.0);
+    vec3 c = mix(vec3(.36, .56, .86), vec3(.075, .20, .50), 1.0 - exp(-3.0 * h));
+    c = mix(c, vec3(.70, .80, .92), exp(-8.0 * h));
+    return c + vec3(1.0, .78, .5) * (pow(s, 6.0) * .10 + pow(s, 48.0) * .22);
+}
+vec3 linear(vec3 c) { return pow(c, vec3(2.2)); }
+vec3 film(vec3 c) {
+    c *= .55;
+    c = (c * (2.51 * c + .03)) / (c * (2.43 * c + .59) + .14);
+    return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+}
+""" % (SUN + (SIZE,))
+
+HAZE = """
+uniform vec3 camPos;
+vec3 haze(vec3 c, vec3 wp) {
+    vec3 v = wp - camPos; float d = length(v); v /= d;
+    float thin = exp(-max(camPos.z + wp.z, 0.0) * .0004);
+    vec3 fade = exp(-d * thin * vec3(.000085, .000115, .00016));
+    vec3 far = sky(normalize(vec3(v.xy, max(v.z, .02)))) * .92;
+    return c * fade + far * (1.0 - fade);
+}
+"""
+
+SHADOW = """
+uniform sampler2DShadow shadowTex;
+uniform mat4 shadowMat;
+uniform float shadowOn;
+uniform sampler2D reliefTex;
+float shade(vec3 wp, vec3 n) {
+    float hill = texture(reliefTex, wp.xy / SIZE + .5).b;
+    if (shadowOn < .5) return hill;
+    vec3 p = (shadowMat * vec4(wp + n * .14, 1.0)).xyz * .5 + .5;
+    vec2 e = abs(p.xy - .5);
+    float rim = max(e.x, e.y);
+    if (rim > .495 || p.z > 1.0) return hill;
+    float s = 0.0;
+    for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++)
+        s += texture(shadowTex, vec3(p.xy + vec2(i, j) * .0006, p.z - .00006));
+    return min(hill, mix(s / 9.0, 1.0, smoothstep(.42, .49, rim)));
+}
+vec3 lit(vec3 base, vec3 n, vec3 v, float gloss, float metal, float sun, float ao) {
+    float nl = max(dot(n, SUN), 0.0), nv = max(dot(n, v), .02);
+    vec3 up = mix(vec3(.24, .22, .17), vec3(.44, .58, .82), n.z * .5 + .5) * ao;
+    vec3 h = normalize(v + SUN);
+    float p = exp2(2.0 + gloss * 9.0), nh = max(dot(n, h), 0.0);
+    vec3 f0 = mix(vec3(.04), base, metal);
+    vec3 fres = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0) * gloss;
+    vec3 c = base * (1.0 - metal) * (SUNLIGHT * nl * sun + up) * .80;
+    c += SUNLIGHT * sun * nl * f0 * pow(nh, p) * (p + 8.0) * .04;
+    vec3 r = reflect(-v, n);
+    vec3 seen = mix(vec3(.16, .17, .13), sky(r), smoothstep(-.12, .08, r.z));
+    return c + seen * fres * gloss * gloss * ao;
+}
+"""
+
+THING_V = """#version 150
+uniform mat4 p3d_ModelViewProjectionMatrix, p3d_ModelMatrix;
+uniform vec4 look; uniform float time;
+in vec4 p3d_Vertex; in vec3 p3d_Normal; in vec4 p3d_Color;
+out vec3 wp, lp, wn, ln; out vec4 col;
+void main() {
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    lp = p3d_Vertex.xyz; ln = p3d_Normal; col = p3d_Color;
+    wp = (p3d_ModelMatrix * p3d_Vertex).xyz;
+    wn = mat3(p3d_ModelMatrix) * p3d_Normal;
+}"""
+
+# look.x: 0 plain, 1 aircraft skin, 2 buildings, 3 glowing, 4 writing, 5 tail picture, 6 airliner body, 7 trees
+THING_F = """#version 150
+""" + COMMON + HAZE + SHADOW + """
+uniform vec4 look, box, p3d_ColorScale; uniform vec3 belly;
+uniform sampler2D decalTex, noiseTex;
+in vec3 wp, lp, wn, ln; in vec4 col; out vec4 color;
+float seam(float x, float every, float w) {
+    float f = abs(fract(x / every - .5) - .5) * every, px = fwidth(x);
+    return (1.0 - smoothstep(w, w + px * 1.2, f)) * (1.0 - smoothstep(.02, .09, px));
+}
+float cell(vec2 p) { return fract(sin(dot(p, vec2(12.99, 78.23))) * 43758.5); }
+void main() {
+    int kind = int(look.x + .5);
+    float alpha = p3d_ColorScale.a;
+    if (kind == 3) { color = vec4(col.rgb * p3d_ColorScale.rgb, alpha); return; }
+    vec3 n = normalize(wn), v = normalize(camPos - wp), m = normalize(ln);
+    if (!gl_FrontFacing) n = -n;
+    vec3 base = linear(col.rgb * p3d_ColorScale.rgb);
+    float gloss = .25, metal = 0.0, ao = 1.0, a = col.a * 255.0;
+    if (a > 252.0) gloss = kind == 0 || kind == 2 ? .25 : .72;
+    else if (a > 225.0) { gloss = 1.0; base *= .35; }
+    else if (a > 100.0) { gloss = .62; metal = .75; }
+    else gloss = .08;
+    if (kind == 4) {
+        vec2 uv = (lp.yz - box.xy) / (box.zw - box.xy);
+        if (lp.x < 0.0) uv.x = 1.0 - uv.x;
+        vec4 t = texture(decalTex, uv);
+        alpha *= t.a; base = linear(t.rgb); gloss = .7;
+        if (alpha < .02) discard;
+    }
+    if (kind == 5) { base = linear(texture(decalTex, (lp.yz - box.xy) / (box.zw - box.xy)).rgb); gloss = .72; }
+    if (kind == 6 && a > 252.0) {
+        float w = fwidth(lp.z);
+        base = mix(linear(belly), base, smoothstep(box.x - w, box.x + w, lp.z + max(0.0, lp.y - box.y) * box.z));
+    }
+    if ((kind == 1 || kind >= 5) && kind != 7 && a > 252.0) {
+        float s = seam(lp.y, look.y, .008);
+        if (abs(m.z) > .75) s = max(s, seam(lp.x, look.y * 1.3, .008));
+        else if (abs(m.x) > .5) s = max(s, seam(lp.z + .37, look.y * .9, .008));
+        base *= 1.0 - s * .42;
+        float dirt = texture(noiseTex, lp.yz * .11 + lp.x * .07).r;
+        base *= .93 + dirt * .13;
+        gloss *= .92 + .1 * dirt;
+    }
+    if (kind == 2) {
+        vec4 t = texture(noiseTex, wp.xy * .05 + wp.z * .03);
+        base *= .86 + .28 * t.r;
+        if (abs(n.z) < .3 && a > 252.0) {
+            float u = dot(wp.xy, vec2(-n.y, n.x)), z = wp.z - 14.0;
+            vec2 g = vec2(u / 3.1, z / 3.5), f = fract(g), px = fwidth(g);
+            vec2 q = smoothstep(vec2(.16, .22) - px, vec2(.16, .22) + px, f) * (1.0 - smoothstep(vec2(.84, .86) - px, vec2(.84, .86) + px, f));
+            float win = q.x * q.y * step(0.0, z);
+            float near = 1.0 - smoothstep(.25, .7, max(px.x, px.y));
+            win = mix(.42, win, near);
+            float room = cell(floor(g));
+            vec3 glass = vec3(.035, .05, .07) + (room > .86 ? vec3(.16, .13, .08) : vec3(0.0)) + .05 * room;
+            base = mix(base, glass, win);
+            gloss = mix(gloss, .95, win);
+            ao = .72 + .28 * smoothstep(0.0, 12.0, z);
+        } else if (n.z < .92 && n.z > .2) {
+            float row = fract(wp.z * 3.2);
+            base *= .82 + .25 * smoothstep(.0, .5, row);
+        }
+    }
+    if (kind == 7) {
+        float t = texture(noiseTex, wp.xy * .23 + wp.z * .17).g;
+        base *= .55 + .9 * t;
+        n = normalize(n + (vec3(t, texture(noiseTex, wp.yz * .31).b, texture(noiseTex, wp.xz * .27).r) - .5) * 1.5);
+        ao = .55 + .45 * n.z; gloss = 0.0;
+        base += base * vec3(.5, .55, .1) * pow(max(dot(-v, SUN), 0.0), 3.0);
+    }
+    float sun = shade(wp, normalize(wn));
+    color = vec4(film(haze(lit(base, n, v, gloss, metal, sun, ao), wp)), alpha);
+}"""
+
+LAND_V = """#version 150
+uniform mat4 p3d_ModelViewProjectionMatrix;
+in vec4 p3d_Vertex; out vec3 wp;
+void main() { gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex; wp = p3d_Vertex.xyz; }"""
+
+LAND_F = """#version 150
+""" + COMMON + HAZE + SHADOW + """
+uniform sampler2D groundTex, noiseTex;
+in vec3 wp; out vec4 color;
+void main() {
+    vec2 uv = wp.xy / SIZE + .5;
+    vec4 r = texture(reliefTex, uv);
+    vec2 s = r.rg * 2.0 - 1.0;
+    vec3 n = normalize(vec3(s, sqrt(max(.05, 1.0 - dot(s, s))))), v = camPos - wp;
+    float d = length(v); v /= d;
+    vec3 base = linear(texture(groundTex, uv).rgb);
+    float grey = 1.0 - smoothstep(.0, .09, max(base.r, max(base.g, base.b)) - min(base.r, min(base.g, base.b)));
+    float steep = smoothstep(.25, .6, 1.0 - n.z);
+    vec4 a = texture(noiseTex, wp.xy * .013), b = texture(noiseTex, wp.xy * .11), c = texture(noiseTex, wp.xy * .9);
+    vec4 q = texture(noiseTex, vec2((wp.x + wp.y) * .02, wp.z * .035));
+    float nearby = exp(-d / 260.0), middle = exp(-d / 1600.0);
+    float k = 1.0 + (a.r - .5) * .55;
+    k *= 1.0 + (b.g - .5) * .8 * middle * (1.0 - grey * .7);
+    k *= 1.0 + (c.b - .5) * 1.1 * nearby * (1.0 - grey * .6);
+    base *= mix(k, .45 + 1.1 * q.a, steep * .8);
+    n = normalize(n + vec3((b.rg - .5) * .5 * middle + (c.gb - .5) * .6 * nearby, 0.0) * (1.0 - grey * .8)
+              + vec3((q.ra - .5) * 1.3, 0.0) * steep);
+    float snow = smoothstep(.55, .75, base.b);
+    float wet = 1.0 - smoothstep(.2, 2.4, wp.z);
+    base *= 1.0 - .45 * wet;
+    vec3 c2 = lit(base, n, v, .10 + snow * .35 + wet * .4, 0.0, shade(wp, vec3(0, 0, 1)), r.a);
+    color = vec4(film(haze(c2, wp)), 1.0);
+}"""
+
+# Runways and car parks: flat pieces with a picture (box = the area the picture covers)
+PAVE_F = """#version 150
+""" + COMMON + HAZE + SHADOW + """
+uniform sampler2D decalTex, noiseTex; uniform vec4 box, look;
+in vec3 wp; out vec4 color;
+void main() {
+    vec3 v = normalize(camPos - wp);
+    vec3 base;
+    vec4 b = texture(noiseTex, wp.xy * .06), c = texture(noiseTex, wp.xy * 1.3);
+    if (look.x > .5) base = linear(texture(decalTex, (wp.xy - box.xy) / (box.zw - box.xy)).rgb);
+    else {
+        vec2 g = abs(fract(wp.xy / 7.5) - .5) * 7.5, px = fwidth(wp.xy);
+        float joint = max(1.0 - smoothstep(3.70 - px.x, 3.72, 7.42 - g.x) , 0.0);
+        base = vec3(.20, .20, .195) * (.8 + .4 * b.r);
+        float l = max(smoothstep(3.69 - px.x, 3.72, g.x), smoothstep(3.69 - px.y, 3.72, g.y));
+        base *= 1.0 - .35 * l * (1.0 - smoothstep(.05, .5, max(px.x, px.y)));
+    }
+    base *= .86 + .28 * c.b;
+    vec3 n = normalize(vec3((c.rg - .5) * .12, 1.0));
+    color = vec4(film(haze(lit(base, n, v, .22, 0.0, shade(wp, vec3(0, 0, 1)), 1.0), wp)), 1.0);
+}"""
+
+SEA_F = """#version 150
+""" + COMMON + HAZE + SHADOW + """
+uniform sampler2D noiseTex, heightTex; uniform float time;
+in vec3 wp; out vec4 color;
+void main() {
+    vec3 v = camPos - wp; float d = length(v); v /= d;
+    float t = time;
+    vec2 p = wp.xy;
+    float bed = texture(heightTex, (p / SIZE * 384.0 + 192.5) / 385.0).r;
+    float deep = max(-bed, 0.0);
+    vec2 w = (texture(noiseTex, p * .0041 + vec2(t * .0021, t * .0013)).rg - .5) * .9;
+    w += (texture(noiseTex, p * .017 + vec2(-t * .006, t * .005)).gb - .5) * .8 * exp(-d / 2600.0);
+    w += (texture(noiseTex, p * .083 + vec2(t * .021, -t * .016)).rb - .5) * .7 * exp(-d / 520.0);
+    vec3 n = normalize(vec3(w * .24, 1.0));
+    float nv = max(dot(n, v), .02), f = .02 + .98 * pow(1.0 - nv, 5.0);
+    f *= mix(1.0, .72, smoothstep(300.0, 4000.0, d));
+    vec3 r = reflect(-v, n); r.z = abs(r.z);
+    vec3 body = mix(vec3(.10, .34, .33), vec3(.012, .075, .125), 1.0 - exp(-deep * .13));
+    float sun = shade(wp, vec3(0, 0, 1));
+    body *= .45 + .65 * sun;
+    vec3 c = mix(body, sky(normalize(r)), f);
+    float s = max(dot(normalize(r), SUN), 0.0);
+    c += SUNLIGHT * sun * (pow(s, 420.0) * 2.4 + pow(s, 60.0) * .10);
+    float swash = texture(noiseTex, p * .03 + vec2(t * .008, 0.0)).r + .35 * sin(deep * 2.2 - t * .9);
+    float foam = smoothstep(.55, .95, swash) * (1.0 - smoothstep(.4, 3.2, deep));
+    foam += smoothstep(.80, .92, texture(noiseTex, p * .011 + t * .001).g * .6 + texture(noiseTex, p * .07 - t * .004).b * .45) * .25 * exp(-d / 1500.0);
+    c = mix(c, vec3(1.0) * (.45 + .75 * sun), clamp(foam, 0.0, 1.0) * .8);
+    float a = max(1.0 - exp(-deep * .55), max(foam, f));
+    color = vec4(film(haze(c, wp)), clamp(a, 0.0, 1.0));
+}"""
+
+SKY_V = """#version 150
+uniform mat4 p3d_ModelViewProjectionMatrix; in vec4 p3d_Vertex; out vec3 dir;
+void main() { gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex; dir = p3d_Vertex.xyz; }"""
+
+SKY_F = """#version 150
+""" + COMMON + """
+uniform sampler2D noiseTex; uniform float time;
+in vec3 dir; out vec4 color;
+void main() {
+    vec3 d = normalize(dir), c = sky(d);
+    float s = max(dot(d, SUN), 0.0);
+    if (d.z > .02) {
+        vec2 p = d.xy / (d.z + .12);
+        float a = texture(noiseTex, p * .055 + time * .0002).r, b = texture(noiseTex, p * vec2(.19, .10) + a * .08).b;
+        float wisp = smoothstep(.52, .95, a * .62 + b * .50) * smoothstep(.02, .25, d.z);
+        c = mix(c, vec3(1.05, 1.05, 1.08) + pow(s, 8.0) * .5, wisp * .55);
+    }
+    c += vec3(1.0, .9, .7) * (smoothstep(.99955, .9998, s) * 30.0 + pow(s, 900.0) * 2.5);
+    color = vec4(film(c), 1.0);
+}"""
+
+# Every cloud is a heap of soft puffs that always face the camera. The normal holds (corner x, corner y, size).
+CLOUD_V = """#version 150
+uniform mat4 p3d_ModelViewMatrix, p3d_ProjectionMatrix, p3d_ModelMatrix, p3d_ViewMatrixInverse;
+in vec4 p3d_Vertex; in vec3 p3d_Normal; in vec4 p3d_Color;
+out vec2 uv; out vec4 col; out vec3 wp, right, up;
+void main() {
+    vec4 e = p3d_ModelViewMatrix * p3d_Vertex;
+    e.xy += p3d_Normal.xy * p3d_Normal.z;
+    gl_Position = p3d_ProjectionMatrix * e;
+    uv = p3d_Normal.xy; col = p3d_Color;
+    right = mat3(p3d_ViewMatrixInverse) * vec3(1, 0, 0); up = mat3(p3d_ViewMatrixInverse) * vec3(0, 1, 0);
+    wp = (p3d_ModelMatrix * p3d_Vertex).xyz + (right * uv.x + up * uv.y) * p3d_Normal.z;
+}"""
+
+CLOUD_F = """#version 150
+""" + COMMON + HAZE + """
+uniform sampler2D puffTex;
+in vec2 uv; in vec4 col; in vec3 wp, right, up; out vec4 color;
+void main() {
+    if (dot(uv, uv) > 1.0) discard;
+    float turn = col.a * 6.283, c = cos(turn), s = sin(turn);
+    vec2 q = mat2(c, s, -s, c) * uv * .5 + .5;
+    vec4 t = texture(puffTex, vec2((floor(col.b * 3.99) + clamp(q.x, .01, .99)) * .25, q.y));
+    float d = length(wp - camPos);
+    float a = t.a * smoothstep(8.0, 90.0, d);
+    if (a < .004) discard;
+    float r2 = min(dot(uv, uv), 1.0);
+    vec3 n = normalize(right * uv.x + up * uv.y + cross(right, up) * sqrt(1.0 - r2 * .9));
+    float light = clamp(.42 + .45 * dot(n, SUN) + .38 * (col.r - .4) + .22 * (t.r - .5), 0.0, 1.0);
+    vec3 body = mix(vec3(.40, .47, .60), vec3(1.75, 1.68, 1.58), light);
+    vec3 v = normalize(wp - camPos);
+    body += vec3(1.0, .85, .6) * pow(max(dot(v, SUN), 0.0), 10.0) * (1.0 - t.a) * 1.2;
+    color = vec4(film(haze(body, wp)), a * .85);
+}"""
+
+# ---- inside the cockpit. The pilot's eye is at 0,0,0 and nothing here moves with the plane, only the light does.
+ROOM_V = """#version 150
+uniform mat4 p3d_ModelViewProjectionMatrix, p3d_ModelMatrix;
+in vec4 p3d_Vertex; in vec3 p3d_Normal; in vec4 p3d_Color;
+out vec3 wp, lp, wn; out vec4 col;
+void main() {
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
+    lp = p3d_Vertex.xyz; col = p3d_Color;
+    wp = (p3d_ModelMatrix * p3d_Vertex).xyz; wn = mat3(p3d_ModelMatrix) * p3d_Normal;
+}"""
+
+# look.x: 0 solid, 1 dial picture, 2 horizon, 3 moving map, 4 glowing, 5 engine screen
+ROOM_F = """#version 150
+""" + COMMON + """
+uniform vec4 look, box, p3d_ColorScale, roof; uniform vec3 sunL, upL, att, mapAt;
+uniform sampler2D decalTex, groundTex, noiseTex, shoreTex;
+in vec3 wp, lp, wn; in vec4 col; out vec4 color;
+void main() {
+    int kind = int(look.x + .5);
+    vec3 tint = col.rgb * p3d_ColorScale.rgb;
+    if (kind == 4) { color = vec4(tint, p3d_ColorScale.a); return; }
+    vec2 uv = (lp.xz - box.xy) / (box.zw - box.xy), q = uv * 2.0 - 1.0;
+    vec3 glow = vec3(0.0), base = linear(tint);
+    float gloss = .18;
+    if (kind == 1) { base = linear(texture(decalTex, uv).rgb); glow = base * .35; }
+    if (kind == 2) {
+        q.x *= look.y;
+        float c = cos(att.y), s = sin(att.y);
+        vec2 p = mat2(c, -s, s, c) * q;
+        float y = p.y + att.x * 1.9, w = fwidth(y);
+        vec3 g = mix(vec3(.28, .17, .08), vec3(.07, .30, .68), smoothstep(-w, w, y));
+        g = mix(g, vec3(1.0), (1.0 - smoothstep(.012, .012 + w, abs(y))));
+        float step5 = 1.9 * .0873, k = floor(y / step5 + .5), l = abs(y - k * step5);
+        float wide = mod(abs(k), 2.0) < .5 ? .26 : .12;
+        if (abs(k) > .5 && abs(k) < 7.0) g = mix(g, vec3(.95), (1.0 - smoothstep(.006, .006 + w, l)) * step(abs(p.x), wide));
+        vec2 m = abs(q);
+        if (m.y < .022 && m.x > .28 && m.x < .55) g = vec3(1.0, .8, .1);
+        if (max(m.x, m.y) < .03) g = vec3(1.0, .8, .1);
+        if (look.y > 1.0 && m.x > look.y - .42) g = mix(g, vec3(.03, .035, .05), .85);
+        glow = linear(g) * .85; base = g * .1;
+    }
+    if (kind == 3) {
+        float c = cos(att.z), s = sin(att.z);
+        vec2 p = mapAt.xy + mat2(c, s, -s, c) * vec2(q.x * look.y, q.y) * mapAt.z;
+        vec3 g = texture(groundTex, p / SIZE + .5).rgb;
+        if (max(abs(p.x), abs(p.y)) > SIZE * .5) g = vec3(.35, .37, .28);
+        g = mix(vec3(.10, .28, .45), g, smoothstep(.46, .54, texture(shoreTex, p / SIZE + .5).r));
+        float ring = abs(length(vec2(q.x * look.y, q.y)) - .66);
+        g = mix(g, vec3(1.0), (1.0 - smoothstep(.006, .016, ring)) * .8);
+        vec2 a = vec2(abs(q.x * look.y), q.y);
+        if (a.y < .13 - a.x * 1.9 && a.y > -.10 + a.x * .5) g = vec3(1.0, .85, .1);
+        glow = linear(g) * .9; base = g * .1;
+    }
+    if (kind == 5) {
+        vec3 g = vec3(.025, .03, .04);
+        vec2 p = fract(vec2(uv.x * look.y, uv.y)) - vec2(.5, .62);
+        float r = length(p * vec2(1.0, .9)), an = atan(p.x, p.y);
+        float at = (an + 2.3) / 4.6;
+        if (r > .30 && r < .36 && at > 0.0 && at < 1.0) g = at < att.x ? (at > .92 ? vec3(1.0, .5, .1) : vec3(.2, .9, .45)) : vec3(.16, .18, .2);
+        if (uv.y < .2 && uv.y > .12 && fract(uv.x * look.y) > .2 && fract(uv.x * look.y) < .2 + .6 * att.y) g = vec3(.2, .7, 1.0);
+        glow = linear(g) * .9; base = g * .1;
+    }
+    vec3 n = normalize(wn); if (!gl_FrontFacing) n = -n;
+    vec3 v = normalize(-wp);
+    float open = 1.0;
+    if (sunL.z > .02) {     // does the roof stop the sun from reaching this spot?
+        vec3 p = wp + sunL * ((roof.z - wp.z) / sunL.z);
+        float e = .015;
+        open = 1.0 - roof.w * smoothstep(roof.x + e, roof.x - e, abs(p.x)) * smoothstep(roof.y + e, roof.y - e, p.y) * step(wp.z, roof.z);
+    } else open = .3;
+    float a = col.a * 255.0;
+    if (kind == 0) gloss = a > 252.0 ? .3 : a > 225.0 ? .9 : a > 100.0 ? .6 : .1;
+    float grain = texture(noiseTex, (lp.xz + lp.yy) * 2.7).g;
+    if (kind == 0) base *= .85 + .3 * grain;
+    float amb = .62 + .40 * max(dot(n, normalize(upL + vec3(0.0, .9, 0.0))), 0.0);
+    vec3 c = base * (SUNLIGHT * max(dot(n, sunL), 0.0) * open + vec3(.62, .76, 1.0) * amb);
+    vec3 h = normalize(v + sunL);
+    c += SUNLIGHT * open * pow(max(dot(n, h), 0.0), 8.0 + gloss * 120.0) * gloss * .18;
+    c += vec3(.5, .65, .9) * pow(1.0 - max(dot(n, v), 0.0), 4.0) * gloss * .25;
+    color = vec4(film(c + glow * 1.3), p3d_ColorScale.a);
+}"""
+
+
+def make(v, f):
+    return Shader.make(Shader.SL_GLSL, vertex=v, fragment=f)
