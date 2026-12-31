@@ -6,6 +6,8 @@ A flight game for Windows, made for a young pilot. Fly 88 different planes round
 
 ![Pick a plane](pictures/14-pick-a-plane.jpg)
 
+Speeds are in km/h, as fast as the real planes. One of the planes has a secret: it does not stop where the sky ends...
+
 Park at Gate 1 of the airport: follow the yellow arrows and the plane is guided in, then the walkway comes. Fly into another plane and both break where they were hit.
 
 Land softly on water and the plane floats: press U to get out, and a boat comes. After a crash the fire trucks and ambulances come. Roll a broken plane into a repair hangar and the mechanics fix it. A plane that is shot down breaks up for real, and the crash camera shows it.

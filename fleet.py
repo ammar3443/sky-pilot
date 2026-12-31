@@ -4,6 +4,7 @@ import math
 from jets import (B737, B747, B777, B787, A320, A350, A380, RADOME, WINGGREY, Airliner, Biplane, Blackbird, Bomber, Cargo, Falcon, Fighter, Galaxy,
                   Legacy, Stratofortress, Supersonic, TankBuster, Trainer, Warbird)
 from plane import CLOTH, CREAM, DARK, GLASS, IRON, STEEL, WHITE, Plane
+import speeds
 from shapes import GLASSY, MATT, METAL, Hull, Mesh, hexcol
 
 BLACK = hexcol("0b0c0e", MATT)
@@ -752,3 +753,4 @@ HANGAR = [Trainer, *CLASSIC[:3], Flyer, Biplane,
 GROUPS = [i for i, c in enumerate(HANGAR) if not i or c.group != HANGAR[i - 1].group]
 assert len({c.name for c in HANGAR}) == len(HANGAR)
 FIRST = HANGAR.index(B737)
+speeds.fit(HANGAR)

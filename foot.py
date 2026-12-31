@@ -28,6 +28,9 @@ class Foot:
         g = self.g
         if g.state != "fly" or g.crashed:
             return
+        if g.space.on:
+            g.space.step_out()
+            return
         if self.mode == "outside":
             if g.afloat:
                 if g.rescue.riding > 0:

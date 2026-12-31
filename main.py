@@ -50,8 +50,10 @@ from town import Town  # noqa: E402
 from weapons import Arms  # noqa: E402
 import clash  # noqa: E402
 import layout  # noqa: E402
+import speeds  # noqa: E402
 import ports  # noqa: E402
 from crashcam import CrashCam  # noqa: E402
+from space import SPACE, Space  # noqa: E402
 from freight import Freight  # noqa: E402
 from hangar import Hangars  # noqa: E402
 from rescue import Rescue, bail_out  # noqa: E402
@@ -66,7 +68,8 @@ from world import NO_SHADOW, World  # noqa: E402
 CEILING, EDGE = 1500, 5000
 START = (0, -690)
 RADIO = ("war", "bandits", "kill1", "kill2", "kill3", "kill4", "fox", "bombs", "guns", "hit", "base", "enemybase", "win", "lose", "wing", "lostwing", "flak", "lock", "civil", "clear", "repair",
-         "airborne", "approach", "final", "welcome", "landed", "broken", "help", "boat", "fixed", "gate", "push")
+         "airborne", "approach", "final", "welcome", "landed", "broken", "help", "boat", "fixed", "gate", "push",
+         "dark", "space", "moon", "planet1", "planet2", "ufo", "hot", "alldone", "reentry", "station")
 CAMERAS = [("Behind", 62), ("Cockpit", 84), ("Wing", 66), ("Nose", 72), ("Tail", 66), ("Wheels", 72),
            ("Front", 58), ("Spin around", 58), ("Fly-by", 40), ("Passenger", 84)]
 # where the light comes from and its colours: sun, brightness in the shade, sky near the ground, middle, top, glow round the sun
@@ -125,6 +128,7 @@ class Game(ShowBase):
         self.font, self.loud = self._font(), self._font(1.6)
         self._loading()
         self.tex = Textures(self.loader)
+        self.space, self.day = None, TIMES[1][1]
         self._light()
         self.world = World(self.render, self.tex)
         self._room()
@@ -155,6 +159,7 @@ class Game(ShowBase):
         self.rescue, self.hangars, self.freight, self.tower = Rescue(self), Hangars(self), Freight(self), Tower(self)
         self.port_people = ports.people(self)
         self.crashcam = CrashCam(self)
+        self.space = Space(self)
         giant = Parked(self, *next(q for q in self.parked if q[5].name.startswith("C-5")))
         self.parked = [q for q in self.parked if q[5] is not giant.shape and not q[5].name.startswith("C-5")]
         army = self.airport.others[-1]
@@ -178,7 +183,7 @@ class Game(ShowBase):
                         ("f11", lambda: self.set_fullscreen(not self.big)), ("h", self.to_hangar), ("x", self.on_crashes),
                         ("z", lambda: self.set_quality(not self.high, True)),
                         ("g", lambda: self.press("gear")), ("f", lambda: self.press("flaps")), ("l", lambda: self.press("lights")),
-                        ("e", lambda: self.press("engine")), ("b", lambda: self.press("brake")), ("p", lambda: self.press("pilot")), ("n", lambda: self.freight.doors()), ("i", lambda: self.freight.switch()), ("y", lambda: self.hangars.key()), ("k", lambda: self.press("spoilers")),
+                        ("e", lambda: self.press("engine")), ("b", lambda: self.press("brake")), ("p", lambda: self.press("pilot")), ("n", lambda: self.space.on or self.freight.doors()), ("i", lambda: self.space.on or self.freight.switch()), ("y", lambda: self.space.on or self.hangars.key()), ("k", lambda: self.press("spoilers")),
                         ("arrow_left", lambda: self.pick(-1)), ("arrow_right", lambda: self.pick(1)),
                         ("tab", self.pick_group), ("q", self.on_raid), ("j", self.on_war), ("u", self.foot.switch), ("wheel_up", lambda: self.shelf.scroll(-1)), ("wheel_down", lambda: self.shelf.scroll(1)), ("arrow_up", lambda: self.pick_colour(1)), ("arrow_down", lambda: self.pick_colour(-1)),
                         ("mouse1", self.on_click), ("mouse1-up", self.on_release)):
@@ -236,7 +241,7 @@ class Game(ShowBase):
         self.head, self.mist, self.ribbons, self.tips, self.tips_at = Vec3(0), 0.0, [], {}, Vec3(0)
         for name, value in (("lampPos", Vec3(0)), ("lampDir", Vec3(0, 1, 0)), ("lampOn", 0.0), ("fire", Vec4(0, 0, 0, 0))):
             r.setShaderInput(name, value)
-        for name, value in (("look", (0, 0, 0, 0)), ("box", (0, 0, 1, 1)), ("belly", Vec3(1)), ("camPos", Vec3(0)), ("time", 0.0),
+        for name, value in (("look", (0, 0, 0, 0)), ("box", (0, 0, 1, 1)), ("belly", Vec3(1)), ("camPos", Vec3(0)), ("time", 0.0), ("space", 0.0),
                             ("decalTex", white), ("harm", (0, 0, 0, 0)), ("cuts", (1e4, 1e4, 1e4, 1e4)), ("frame", (0, 1, 1, 0)), ("flex", 0.0),
                             ("bodyMat", LMatrix4f.identMat()), ("wound0", Vec4(0)), ("wound1", Vec4(0)), ("wound2", Vec4(0)), ("burn", Vec4(0)), ("noiseTex", tex("noise.png")), ("reliefTex", tex("relief.png", repeat=False)),
                             ("groundTex", tex("ground.jpg", repeat=False, aniso=16))):
@@ -305,6 +310,15 @@ class Game(ShowBase):
         self.sun = Vec3(*self.now["sunDir"])
         self.sun.z = max(self.sun.z, .1)
         self.sun.normalize()
+        dark = self.space.dark() if self.space else 0.0
+        if dark:
+            for k in ("skyLow", "skyMid", "skyTop", "skyGlow"):
+                now[k] = now[k] * (1 - .985 * dark)
+            now["fog"] = now["fog"] * (1 - .9 * dark)
+            if self.space.on:
+                self.space.light(now)
+                self.sun = self.space.sun()
+        self.render.setShaderInput("space", dark)
         for scene in (self.render, self.room):
             scene.setShaderInput("wet", float(self.wet))
             scene.setShaderInput("snow", float(self.white))
@@ -318,6 +332,8 @@ class Game(ShowBase):
                 scene.setShaderInput(k, v)
 
     def set_time(self, i):
+        if self.space and self.space.on:        # the Sun always shines out there
+            return
         self.time_i = i % len(TIMES)
         if self.state == "fly":
             self.say(TIMES[self.time_i][0], 1.6)
@@ -332,7 +348,7 @@ class Game(ShowBase):
             self.sun_lens.setNearFar(10, 4600)
         cam, step = self.sun_cam, reach * 2 / self.shadow_size
         cam.setPos(0, 0, 0)
-        p = cam.getRelativePoint(self.render, Point3(self.foot.pos if self.foot.mode == "outside" else self.pos))     # move in whole pixels so shadows do not shimmer
+        p = cam.getRelativePoint(self.render, Point3(self.space.walk["at"] if self.space.walk else self.foot.pos if self.foot.mode == "outside" else self.pos))     # move in whole pixels so shadows do not shimmer
         p = Point3(round(p.x / step) * step, p.y - 900, round(p.z / step) * step)
         cam.setPos(self.render.getRelativePoint(cam, p))
         self.render.setShaderInput("shadowMat", self.render.getMat(cam) * self.sun_lens.getProjectionMat())
@@ -617,7 +633,7 @@ class Game(ShowBase):
     def to_hangar(self):
         if self.state == "pause":
             self.pause.hide()
-            if self.came_from == "fly" and self.hangars.keep():
+            if self.came_from == "fly" and not self.space.on and self.hangars.keep():
                 self.say("Your plane stays in the hangar", 3)
             self.state = "title"
             self.reset()
@@ -651,6 +667,9 @@ class Game(ShowBase):
         if self.state != "fly" or self.crashed or self.foot.mode and what != "pilot":
             return
         self.play("click", .8)
+        if self.space.on and what in ("brake", "spoilers", "flaps", "gear"):
+            self.say("You do not need that in space", 1.6)
+            return
         if what == "engine":
             self.engine = not self.engine
             self.say("Engine on" if self.engine else "Engine off: glide down and land!", 2)
@@ -663,7 +682,7 @@ class Game(ShowBase):
         elif what == "pilot":
             self.autopilot = not self.autopilot
             self.tour = min(range(len(TOUR)), key=lambda k: (Vec3(*TOUR[k]) - self.pos).length())
-            self.say("Autopilot on: enjoy the tour!" if self.autopilot else "Autopilot off", 2)
+            self.say("Autopilot on: to the next planet!" if self.autopilot and self.space.on else "Autopilot on: enjoy the tour!" if self.autopilot else "Autopilot off", 2)
         elif what == "sign":
             self.sign = not self.sign
             self.play("chime", .6)
@@ -685,10 +704,14 @@ class Game(ShowBase):
                 self.say("Wheels down" if self.gear_down else "Wheels up", 1.2)
 
     def on_raid(self):
+        if self.space.on:
+            return
         if self.state == "fly" and not self.crashed:
             self.raid.switch()
 
     def on_war(self):
+        if self.space.on:
+            return
         if self.state == "fly" and not self.crashed:
             self.war.switch()
 
@@ -789,6 +812,8 @@ class Game(ShowBase):
             q.remove()
         self.smashed = []
         self.loose, self.shake, self.scene_at, self.watch_from = [], 0.0, None, None
+        if self.space:
+            self.space.leave()
         self.plane.mend()
         if hasattr(self, "arms"):
             self.arms.clear()
@@ -863,6 +888,9 @@ class Game(ShowBase):
                 self.reset()
                 self.say("Try again!  Hold SPACE to go", 3)
             return
+        if self.space.on:
+            self.space.fly(dt)
+            return
         self.arms.fire(dt)
         plane = self.plane
         steer = self.held("right") - self.held("left")
@@ -885,7 +913,9 @@ class Game(ShowBase):
         lost = (harm["right"] > 1) - (harm["left"] > 1)         # which way a broken wing pulls the plane
         broken = sum(v > 1 for v in harm.values())
         heavy = self.freight.heavy()
-        top = plane.top * (1 - .06 * heavy) * (1 - .09 * self.flaps) * (1 - .07 * broken)
+        top = plane.top * (1 - .06 * heavy) * (1 - .09 * self.flaps) * (1 - .07 * broken) * (self.space.climb(dt) if not self.ground else 1)
+        if self.space.on:
+            return
         for k in list(self.sore):
             self.sore[k] -= dt
             if self.sore[k] <= 0:
@@ -894,7 +924,7 @@ class Game(ShowBase):
             self.leaks(dt)
 
         out = math.hypot(self.pos.x, self.pos.y)
-        if out > EDGE and not self.ground:      # turn the plane home at the edge of the world
+        if out > EDGE and not self.ground and self.pos.z < CEILING + 300:      # turn the plane home at the edge of the world
             home = math.degrees(math.atan2(self.pos.x, -self.pos.y))
             diff = (home - self.h + 180) % 360 - 180
             if abs(diff) > 25:
@@ -971,7 +1001,7 @@ class Game(ShowBase):
         calm = flat and self.throttle < .55
         self.r += (self.steer * 46 * (min(1, .25 + self.above / 45) if calm else 1) + lost * (5 if calm else 13) - self.r) * ease
         self.h -= self.r / 46 * plane.turn * dt
-        want = self.lift * 28
+        want = self.lift * (28 if not self.space.can() or self.pos.z < 700 else 52)
         if abs(self.lift) < .1 and self.power < .15:
             want = -6                       # with the engine idling, glide gently down
         elif abs(self.lift) < .1 and self.throttle > .85 and self.above < 70:
@@ -987,8 +1017,8 @@ class Game(ShowBase):
             want = -26
             self.r += math.sin(self.t * 5) * 34 * dt
             self.pos.z -= 9 * dt
-        if self.pos.z > CEILING:
-            want = min(want, -4)
+        if self.pos.z > CEILING and (not self.space.can() or self.space.heat > 0):
+            want = min(want, -4 if self.space.heat <= 0 else -24)
         if self.bounce > 0:
             self.bounce -= dt
             want = max(want, 11)
@@ -1353,6 +1383,8 @@ class Game(ShowBase):
             far = max(34, far * 1.75)
             self.spin_up = max(self.spin_up, 13)
         stroll = self.foot.mode == "cabin" and self.state != "title"
+        if self.space.walk:
+            name, fov = "On foot", 60
         if stroll:
             name, fov = "Passenger", 62
         elif self.foot.mode:
@@ -1367,10 +1399,10 @@ class Game(ShowBase):
         self.room_view.setActive(room)
         fov *= .72
         self.camLens.setMinFov(fov)
-        self.camLens.setNearFar(.35 if name in ("Cockpit", "Passenger", "Wing", "Nose", "Tail", "Wheels", "Front") else 1.2, 17000)
+        self.camLens.setNearFar(.35 if name in ("Cockpit", "Passenger", "Wing", "Nose", "Tail", "Wheels", "Front") else 1.2, 17000 if not self.space.on else 150000)
         a = math.radians(self.h)
         fwd = Vec3(-math.sin(a), math.cos(a), 0)
-        if self.foot.camera(dt):
+        if self.space.on and self.space.camera(dt, name) or self.foot.camera(dt):
             return
         at, look = plane.camera_spot(name)
         if room:
@@ -1475,16 +1507,14 @@ class Game(ShowBase):
             if self.state == "fly":
                 self.mouse_moves(dt)
                 self.fly(dt)
-                self.foot.update(dt)
-                self.rescue.update(dt)
-                self.tower.update(dt)
+                if not self.space.on:
+                    self.foot.update(dt)
+                    self.rescue.update(dt)
+                    self.tower.update(dt)
             else:
                 self.shelf.update(dt)
-            self.hangars.update(dt)
-            self.freight.update(dt)
-            self.arms.update(dt)
-            self.raid.update(dt)
-            self.war.update(dt)
+            for q in (self.hangars, self.freight, self.arms, self.raid, self.war) if not self.space.on else ():
+                q.update(dt)
             if self.talk_next and self.snd[self.talk].status() != self.snd[self.talk].PLAYING:
                 self.radio(self.talk_next.pop(0), True)
             self.move_bits(dt)
@@ -1638,13 +1668,15 @@ class Game(ShowBase):
         root.setPos(self.pos)
         root.setHpr(self.h, self.p, self.r)
         self.plane.animate(self.t, dt, self)
-        self.airport.update(self.t, dt)
-        self.town.update(self.t, dt)
-        self.crowd.update(self.t, dt)
-        for q in self.cargo:
-            q.update(dt)
-        self.storm(dt)
-        self.extras(dt)
+        self.space.update(dt)
+        if not self.space.on:
+            self.airport.update(self.t, dt)
+            self.town.update(self.t, dt)
+            self.crowd.update(self.t, dt)
+            for q in self.cargo:
+                q.update(dt)
+            self.storm(dt)
+            self.extras(dt)
         self.move_camera(dt)
         inside = (self.foot.mode == "cabin" or not self.foot.mode and CAMERAS[self.cam_i][0] in ("Cockpit", "Passenger")) and self.state != "title" and not self.crashed
         self.lens.update(inside)
@@ -1657,17 +1689,23 @@ class Game(ShowBase):
         if self.high:
             self._aim_sun()
 
+    def shown_speed(self):
+        """The real speed in km/h."""
+        v = self.space.shown_speed(speeds.kmh(self.plane, self.speed))
+        return round(v) if v < 3000 else round(v / 100) * 100
+
     def update_hud(self, dt):
         if self.state == "title":
             self.t_go.setScale(.085 + .005 * math.sin(self.t * 4))
             return
         name = CAMERAS[self.cam_i][0]
-        if self.foot.mode:
-            name = "On foot"
-        self.h_cam.setText("%d  %s" % (self.cam_i + 1, name) if not self.foot.mode else name)
-        self.h_hint.setText({"Cockpit": "Click the controls. Drag to look around", "Passenger": "Drag to look around the cabin", "Spin around": "Drag the mouse to turn"}.get(name, "" if self.foot.mode else "C or 1-9 and 0 change camera"))
-        self.h_speed.setText("Speed  %d" % round(self.speed * 1.944))
-        self.h_height.setText("Height  %d" % round(max(0, self.above)))
+        away = self.foot.mode or self.space.walk
+        if away:
+            name = "On foot" if self.foot.mode else "Astronaut"
+        self.h_cam.setText("%d  %s" % (self.cam_i + 1, name) if not away else name)
+        self.h_hint.setText({"Cockpit": "Click the controls. Drag to look around", "Passenger": "Drag to look around the cabin", "Spin around": "Drag the mouse to turn"}.get(name, "" if away else "C or 1-9 and 0 change camera"))
+        self.h_speed.setText("Speed  %s km/h" % format(self.shown_speed(), ","))
+        self.h_height.setText("Height  %s m" % format(round(max(0, self.above)), ","))
         self.h_power.setText("Power %d%%    Flaps %d    Wheels %s%s" % (
             round(self.throttle * 100), self.flaps, "down" if self.gear_down else "up", "    Autopilot" if self.autopilot else ""))
         inside = name in ("Cockpit", "Passenger", "On foot") and not self.crashed
@@ -1676,7 +1714,12 @@ class Game(ShowBase):
         for t in (self.h_speed, self.h_height, self.h_power, self.h_keys):
             t.hide() if inside else t.show()
         self.h_keys.setText("W faster   S slower   F flaps   G wheels   L lights   K air brakes   P autopilot   T time   U get up and walk%s   Esc settings" % ("   I cargo   N door" if self.freight.fits() else ""))
-        self.arms.signs(name if not self.crashed else "")
+        if self.space.on:
+            self.h_height.setText("WARP SPEED!" if self.space.warp > .5 else "In space")
+            self.h_power.setText("Power %d%%%s" % (round(self.throttle * 100), "    Autopilot" if self.autopilot else ""))
+            self.h_keys.setText("Arrow keys walk   SPACE jump   U back to the shuttle" if self.space.walk else "Hold SPACE warp speed   W faster   S slower   P autopilot to the next planet   U get out   Esc settings")
+            self.h_keys.show()
+        self.arms.signs(name if not self.crashed and not self.space.on else "")
         self.raid.signs(name)
         self.war.signs(name)
         self.h_warn.setText(self.warning if self.t % .5 < .32 else "")

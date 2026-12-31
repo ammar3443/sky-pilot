@@ -30,6 +30,7 @@ class Cockpit:
     def __init__(self, room, tex, font, style):
         self.style, self.tex, self.font = style, tex, font
         self.root = room.attachNewNode("cockpit")
+        self.speed_face, self.top = None, 350
         self.controls = []      # (action, node to aim at, how close the mouse must be)
         self.lamps, self.needles, self.words, self.horizons, self.levers = [], [], [], [], {}
         self.body = Mesh()
@@ -94,6 +95,8 @@ class Cockpit:
             self.horizons.append(face)
             return
         face.setShaderInput("decalTex", self.tex("dial_%s.png" % name))
+        if name == "speed":
+            self.speed_face = face
         if name == "compass":
             self.needles.append((name, face))
             q = Mesh()
@@ -132,7 +135,7 @@ class Cockpit:
             self.words.append(("gear", self.text(np, w * .25, -h * .22, h * .085)))
         elif kind == "horizon":
             self.horizons.append(face)
-            self.text(np, -w * .405, h * .36, h * .07, "KT")
+            self.text(np, -w * .405, h * .36, h * .07, "KM/H")
             self.text(np, w * .405, h * .36, h * .07, "M")
             self.words.append(("speed", self.text(np, -w * .405, -h * .03, h * .115)))
             self.words.append(("height", self.text(np, w * .405, -h * .03, h * .115)))
@@ -510,8 +513,12 @@ class Cockpit:
 
         def go(get, put, goal):
             put(get() + (goal - get()) * ease)
-        knots, up, heading = g.speed * 1.944, g.above, (-g.h) % 360
-        angle = {"speed": -140 + 280 * min(1, knots / 300), "alt": (g.pos.z % 100) * 3.6, "alt10": g.pos.z * .36,
+        real, up, heading = g.shown_speed(), g.above, (-g.h) % 360
+        top = 350 if g.plane.fast <= 350 else 700
+        if self.speed_face and top != self.top:     # slow and fast planes have different numbers on the clock
+            self.top = top
+            self.speed_face.setShaderInput("decalTex", self.tex("dial_speed%s.png" % ("" if top == 350 else "2")))
+        angle = {"speed": -140 + 280 * min(1, real / top), "alt": (g.pos.z % 100) * 3.6, "alt10": g.pos.z * .36,
                  "climb": -90 + max(-150, min(150, g.climb / 5 * 30)), "turn": max(-90, min(90, g.r * 1.6)),
                  "power": -120 + 240 * g.power, "compass": -heading}
         for name, np in self.needles:
@@ -523,7 +530,7 @@ class Cockpit:
         if hasattr(self, "ladder"):
             self.ladder.setR(-g.r)
             self.ladder.setZ(-(g.p % 10) * .0034)
-        said = {"speed": "%d" % knots, "height": "%d" % up, "heading": "%03d" % heading, "power": "POWER %d%%" % (g.power * 100),
+        said = {"speed": "%d" % real, "height": "%d" % up, "heading": "%03d" % heading, "power": "POWER %d%%" % (g.power * 100),
                 "flaps": "FLAPS %d" % g.flaps, "gear": "WHEELS %s" % ("DOWN" if g.gear_down else "UP")}
         for name, t in self.words:
             if t.getText() != said[name]:

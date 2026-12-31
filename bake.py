@@ -437,7 +437,11 @@ def pictures():
         img.save(os.path.join(OUT, name), quality=90)
     runway("runway1.jpg", "36", "18", 46, 1500)
     runway("runway2.jpg", "01", "19", 40, 1200)
+    dials()
 
+
+def dials():
+    """The round clocks of the cockpit."""
     def dial(name, title, marks, arcs=()):
         q = 512
         img = Image.new("RGB", (q, q), (18, 19, 22))
@@ -455,8 +459,8 @@ def pictures():
                 d.text((256 + sx * 155, 256 + sy * 155), label, (240, 240, 235), big, anchor="mm")
         d.text((256, 345), title, (190, 192, 196), tiny, anchor="mm")
         img.resize((256, 256), Image.LANCZOS).save(os.path.join(OUT, "dial_%s.png" % name))
-    dial("speed", "SPEED", [(-140 + 14 * k, str(k * 15) if k % 4 == 0 else ("" if k % 2 == 0 else None)) for k in range(21)],
-         [(-90, 80, (60, 170, 80)), (80, 120, (235, 190, 50)), (120, 142, (220, 60, 50))])
+    for name, top in (("speed", 350), ("speed2", 700)):         # slow planes and fast planes, in km/h
+        dial(name, "KM/H", [(-140 + 20 * k, str(k * top // 14) if k % 2 == 0 else "") for k in range(15)])
     dial("alt", "HEIGHT", [(k * 7.2, str(k // 5) if k % 5 == 0 else None) for k in range(50)])
     dial("climb", "CLIMB", [(-90 + k * 30, {0: "0", 2: "2", 4: "4", -2: "2", -4: "4"}.get(k)) for k in range(-5, 6)])
     dial("turn", "TURN", [(a, "") for a in (-90, -60, 60, 90, 0)])
@@ -466,8 +470,8 @@ def pictures():
 
 
 if __name__ == "__main__":
-    jobs = {"pictures": pictures, "liveries": liveries, "terrain": terrain}
-    for job in sys.argv[1:] or jobs:
+    jobs = {"pictures": pictures, "liveries": liveries, "terrain": terrain, "dials": dials}
+    for job in sys.argv[1:] or ("pictures", "liveries", "terrain"):
         t = time.time()
         jobs[job]()
         print("%s %.1fs" % (job, time.time() - t))

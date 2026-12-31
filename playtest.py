@@ -1173,6 +1173,135 @@ def chutes():
 
 main_kinds = [w for _, w in __import__("freight").KINDS]
 
+def space_climb():
+    """Only the shuttle gets out of the sky."""
+    for q in ("F-15", "SR-71", "Boeing 737"):
+        choose(who(q))
+        air(0, -2500, 1300, 0, g.plane.top, 1)
+        high = 0
+        for _ in range(60 * 14):
+            g.fake = {"up": g.p < 25}
+            g.step(1 / 60)
+            high = max(high, g.pos.z)
+        assert high < main.CEILING + 400 and not g.space.on, (q, high)
+        print("%s stays below %.0f m" % (q, high))
+    choose(who("Space Shuttle"))
+    assert run(70, lambda: g.pos.z > 60 and not g.ground, space=True, up=g.speed > 60) or run(60, lambda: g.pos.z > 60, space=True, up=True), "shuttle does not take off"
+    t = g.t
+    assert run(100, lambda: g.space.on, space=True, up=True), "no space, %.0f m" % g.pos.z
+    print("in space %.0f s after take-off" % (g.t - t))
+    before = len([q for q in g.render.getChildren() if not q.isHidden()])
+    assert before < 9, before
+    for k in range(10):
+        g.set_camera(k)
+        run(.4)
+    for key in "tniyqjcl":
+        g.messenger.send(key)
+        run(.2)
+    for what in ("gear", "flaps", "lights", "engine", "engine", "spoilers", "brake"):
+        g.press(what)
+        run(.2)
+    g.on_raid()
+    g.on_war()
+    assert not g.crashed
+    g.reset()
+    run(1)
+    assert not g.space.on and g.ground and not g.world.nowhere and g.world.sky and len([q for q in g.render.getChildren() if not q.isHidden()]) > before
+    g.space.prepare()
+    g.space.enter()
+    run(1)
+    choose(who("F-15"))
+    run(1)
+    assert not g.space.on and g.pos.z < 200
+    print("leaving space is clean")
+
+
+def space_tour():
+    """The autopilot finds every planet; then home through the air."""
+    choose(who("Space Shuttle"))
+    s = g.space
+    s.enter()
+    run(3)
+    t, n = g.t, len(main_worlds) - 1
+    while len(s.visited) < n and g.t - t < 420:
+        if not g.autopilot:
+            print("%d planets %.0f s" % (len(s.visited), g.t - t), sorted(s.visited))
+            g.press("pilot")
+        run(1)
+    assert len(s.visited) == n, (s.visited, g.pos)
+    assert not g.crashed
+    g.autopilot = False
+    # home
+    g.pos = main.Vec3(0, -3200, 200)
+    g.h, g.p, g.speed, g.throttle = 0, -3, 200, .8
+    assert run(40, lambda: not s.on), "Earth does not take us home"
+    assert not g.ground and g.pos.z > 1000 and not g.world.nowhere and g.time_i == s.keep[0]
+    run(4)
+    assert not g.crashed and not s.on
+    print("home again, %.0f m" % g.pos.z)
+    g.throttle = .3
+    assert run(60, lambda: g.pos.z < 1500) and s.heat < 3, (g.pos, s.heat)
+    print("down in the air at", g.pos, "heading %.0f" % g.h)
+    assert g.pos.y < -1200 and not g.crashed and not s.on, "comes down too late for the runway"
+    run(3)
+    assert s.heat == 0 and s.sheet.isHidden()
+
+
+def space_walk():
+    """Bounces, landing on every solid planet, floating, and coming back."""
+    choose(who("Space Shuttle"))
+    s = g.space
+    s.enter()
+    run(3)
+    for name, at, r, kind, *_ in s.worlds[1:]:
+        side = main.Vec3(-.8, -.5, .32)
+        side.normalize()
+        g.pos = at + side * (r + 160)
+        d = at - g.pos
+        g.h, g.p, g.speed, g.throttle, s.warp = math.degrees(math.atan2(-d.x, d.y)), math.degrees(math.asin(d.z / d.length())), 120, .8, 0
+        seen.clear()
+        assert run(8, lambda: "boing" in seen), "no bounce at " + name
+        run(1.5)
+        assert not g.crashed and (g.pos - at).length() > r + 15
+        g.foot.switch()
+        assert s.walk
+        if kind == "rock":
+            assert run(9, lambda: s.walk["up"] <= 0 and not s.flag.isHidden()), "no landing on " + name
+            a = main.Vec3(s.walk["at"])
+            run(3, up=True)
+            assert 5 < (s.walk["at"] - a).length() < 40, (s.walk["at"] - a).length()
+            top = 0
+            for _ in range(180):
+                g.fake = {"space": _ < 5, "left": True}
+                g.step(1 / 60)
+                top = max(top, s.walk["up"])
+            assert 4 < top < 9 and (s.walk["at"] - at).length() > r - .1, top
+        else:
+            run(2, up=True, space=True)
+        g.foot.switch()
+        assert not s.walk
+        run(.5)
+        print(name, "ok")
+    g.pos = s.worlds[0][1] + main.Vec3(0, 0, 4000)
+    g.foot.switch()
+    run(20, space=True)
+    assert 60 < (s.walk["at"] - g.pos).length() <= 91
+    g.reset()
+    run(1)
+    assert not s.on and not s.walk and g.ground
+    s.enter()
+    g.pos = main.Vec3(-61000 + 12000, -4000, 21000)
+    g.h, g.p = 90, 0
+    g.throttle = 1
+    seen.clear()
+    assert run(20, lambda: "boing" in seen, space=True), "the Sun does not push back"
+    run(3)
+    assert not g.crashed
+    print("Sun ok")
+
+
+main_worlds = __import__("space").WORLDS
+
 job = sys.argv[1]
 
 
@@ -1191,7 +1320,7 @@ elif job == "gate":
 elif job in ("raid", "war"):
     {"raid": raid, "war": war}[job](sys.argv[2])
 elif job != "tour":
-    {"rules": rules, "easy": easy, "alarms": alarms, "airport": airport, "menus": menus, "screen": screen, "planecrash": planecrash, "walk": walk, "crowd": crowd, "damage": damage, "collapse": collapse, "rescue": rescue, "hangar": hangar, "cargo": cargo, "ports": ports, "chutes": chutes, "weather": weather}[job]()
+    {"space_climb": space_climb, "space_tour": space_tour, "space_walk": space_walk, "rules": rules, "easy": easy, "alarms": alarms, "airport": airport, "menus": menus, "screen": screen, "planecrash": planecrash, "walk": walk, "crowd": crowd, "damage": damage, "collapse": collapse, "rescue": rescue, "hangar": hangar, "cargo": cargo, "ports": ports, "chutes": chutes, "weather": weather}[job]()
 else:
     tour(who(sys.argv[2]))
 print("ALL GOOD:", *sys.argv[1:])

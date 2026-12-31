@@ -50,6 +50,8 @@ class World:
     # ---------- questions the game asks ----------
 
     def ground(self, x, y):
+        if self.nowhere:                    # out in space
+            return -1e6
         fx, fy = (x + HALF) / CELL, (y + HALF) / CELL
         i, j = int(math.floor(fx)), int(math.floor(fy))
         if not (0 <= i < CELLS and 0 <= j < CELLS):
@@ -60,7 +62,7 @@ class World:
 
     def height(self, x, y):
         """Height of the ground, or of the sea (0)."""
-        return max(0.0, self.ground(x, y))
+        return max(0.0, self.ground(x, y)) if not self.nowhere else -1e6
 
     def slope(self, x, y):
         return max(abs(self.height(x + 10, y) - self.height(x - 10, y)),
@@ -115,6 +117,8 @@ class World:
                 self.solids.setdefault((i, j), []).append(thing)
         self.boxes += 1
         return thing
+
+    nowhere = False
 
     def hit(self, x, y, z):
         """What is at this point? None if nothing."""

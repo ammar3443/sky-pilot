@@ -1,6 +1,7 @@
 """The screen with all the planes: small pictures on the left, the real plane on the right, and a button to fly it."""
 from panda3d.core import CardMaker, SamplerState, TextNode, TextureStage, TransparencyAttrib
 
+import speeds
 from fleet import GROUPS, HANGAR
 
 COLS, ROWS, AW, AH = 4, 4, 10, 9        # small pictures on the screen, and in planes.jpg
@@ -181,6 +182,6 @@ class Shelf:
         c = HANGAR[now]
         self.name.setText(c.name)
         arms = [w for w, on in (("guns", c.guns), ("missiles", c.missile_at), ("bombs", c.bomb_at)) if on]
-        self.facts.setText("%s     Top speed %d     %s" % (c.group, round(c.top * 1.944), ", ".join(arms) or "no weapons"))
+        self.facts.setText("%s     Top speed %s km/h     %s" % (c.group, format(speeds.ORBIT if c.name == "Space Shuttle" else c.fast, ","), ", ".join(arms) or "no weapons"))
         ready = self.wish is None
         self.colour.setText("<     %s: %s     >" % ("Airline" if g.plane.airline else "Colour", g.plane.paint_names()[g.paint]) if ready else "...")

@@ -62,6 +62,9 @@ class Look:
             self.top, self.low, self.short, self.coat, self.cap = hexcol("59613f", MATT), hexcol("4a5136", MATT), rnd.random() < .4, False, True
         if kind == "pilot":
             self.top, self.low, self.short, self.coat, self.cap, self.woman = hexcol("eef0f2", MATT), hexcol("1c2436", MATT), False, False, True, False
+        if kind == "astro":
+            self.top = self.low = self.shoe = hexcol("eceef0", MATT)
+            self.skin, self.short, self.coat, self.cap, self.woman = hexcol("eceef0", MATT), False, False, False, False
         if kind == "crew":
             self.top, self.low, self.short, self.coat, self.cap, self.woman = hexcol("1f3a6b", MATT), hexcol("1c2436", MATT), False, False, False, True
 

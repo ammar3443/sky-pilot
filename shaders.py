@@ -435,22 +435,42 @@ void main() { gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex; dir = p3
 SKY_F = """#version 150
 """ + COMMON + """
 uniform sampler2D noiseTex; uniform float time;
+uniform float space;
+vec3 stars(vec3 d, float size, float few, float seed) {
+    vec3 q = d * size, id = floor(q);
+    float r = fract(sin(dot(id, vec3(12.99, 78.23, 37.72)) + seed) * 43758.5), t = fract(r * 7919.0);
+    return mix(vec3(1.0, .80, .60), vec3(.70, .82, 1.0), fract(r * 313.0)) * step(few, r) * smoothstep(.42, .05, length(fract(q) - .5)) * (.25 + 2.2 * t * t * t);
+}
 in vec3 dir; out vec4 color;
 void main() {
-    vec3 d = normalize(dir), c = sky(d);
+    vec3 d = normalize(dir), c = sky(d) * (1.0 - space);
     float s = max(dot(d, SUN), 0.0);
     if (d.z > .02) {
         vec2 p = d.xy / (d.z + .12);
         float a = texture(noiseTex, p * .055 + time * .0002).r, b = texture(noiseTex, p * vec2(.19, .10) + a * .08).b;
         float wisp = smoothstep(.52, .95, a * .62 + b * .50) * smoothstep(.02, .25, d.z);
-        c = mix(c, (vec3(1.05, 1.05, 1.08) + pow(s, 8.0) * .5) * (sunCol * .22 + ambCol * .32), wisp * .55);
+        c = mix(c, (vec3(1.05, 1.05, 1.08) + pow(s, 8.0) * .5) * (sunCol * .22 + ambCol * .32), wisp * .55 * (1.0 - space));
     }
     if (night > .1 && d.z > .01) {      // stars
         vec3 q = d * 260.0, id = floor(q);
         float r = fract(sin(dot(id, vec3(12.99, 78.23, 37.72))) * 43758.5);
         c += vec3(.9, .95, 1.0) * step(.9965, r) * smoothstep(.45, .1, length(fract(q) - .5)) * (.3 + 1.6 * fract(r * 7919.0)) * night * smoothstep(.01, .2, d.z);
     }
-    c += mix(vec3(1.0, .9, .7), vec3(.75, .8, .9) * .08, night) * (smoothstep(mix(.99955, .9992, night), mix(.9998, .9994, night), s) * 30.0) + skyGlow * pow(s, 900.0) * 2.5;
+    if (space > .02) {                  // no air: every star, and the Milky Way
+        vec3 m = normalize(vec3(.35, -.25, .90));
+        float b = dot(d, m), w = exp(-b * b * 22.0);
+        vec3 a = abs(d); a = a * a; a /= a.x + a.y + a.z;
+        float n = 0.0, n2 = 0.0, k = .55, z = .8;
+        for (int i = 0; i < 4; i++) {
+            n += k * dot(a, vec3(texture(noiseTex, d.yz * z).r, texture(noiseTex, d.xz * z).r, texture(noiseTex, d.xy * z).r));
+            n2 += k * dot(a, vec3(texture(noiseTex, d.yz * z + .37).g, texture(noiseTex, d.xz * z + .37).g, texture(noiseTex, d.xy * z + .37).g));
+            z *= 2.1; k *= .52;
+        }
+        c += space * (stars(d, 240.0, .9945, 0.0) + stars(d, 420.0, .9925, 3.7) * .7 + stars(d, 620.0, 1.0 - .045 * w, 8.1) * .8);
+        float lane = smoothstep(.44, .66, n2 + .16 * exp(-b * b * 160.0));
+        c += space * w * mix(vec3(.05, .065, .12), vec3(.15, .12, .13), w * w) * smoothstep(.30, .75, n) * (1.0 - .8 * lane) * 1.1;
+    }
+    if (space < .99) c += mix(vec3(1.0, .9, .7), vec3(.75, .8, .9) * .08, night) * (smoothstep(mix(.99955, .9992, night), mix(.9998, .9994, night), s) * 30.0) + skyGlow * pow(s, 900.0) * 2.5;
     color = vec4(film(c), 1.0);
 }"""
 
@@ -601,6 +621,109 @@ void main() {
     c += SUNLIGHT * open * pow(max(dot(n, h), 0.0), 8.0 + gloss * 120.0) * gloss * .18;
     c += vec3(.5, .65, .9) * ambCol * pow(1.0 - max(dot(n, v), 0.0), 4.0) * gloss * .25;
     color = vec4(film(c + glow * 1.3), p3d_ColorScale.a);
+}"""
+
+
+# Planets. look.x: 0 ground, 1 the Earth, 2 clouds, 3 the Sun; look.y how rough; look.z the size
+PLANET_V = """#version 150
+uniform mat4 p3d_ModelViewProjectionMatrix, p3d_ModelMatrix; in vec4 p3d_Vertex; in vec3 p3d_Normal;
+out vec3 wp, lp, wn;
+void main() {
+    gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex; lp = p3d_Vertex.xyz;
+    wp = (p3d_ModelMatrix * p3d_Vertex).xyz; wn = mat3(p3d_ModelMatrix) * p3d_Normal;
+}"""
+
+PLANET_F = """#version 150
+""" + COMMON + "uniform vec3 camPos;\n" + SHADOW + """
+uniform sampler2D mapTex, highTex, noiseTex; uniform vec4 look, air, ring; uniform float time; uniform mat4 p3d_ModelMatrix;
+in vec3 wp, lp, wn; out vec4 color;
+vec4 fine(vec3 p, vec3 n) { n = abs(n); n /= n.x + n.y + n.z; return texture(noiseTex, p.yz) * n.x + texture(noiseTex, p.xz) * n.y + texture(noiseTex, p.xy) * n.z; }
+void main() {
+    vec3 d = normalize(lp), v = normalize(camPos - wp), n = normalize(wn);
+    float u = atan(d.y, d.x) / 6.28318 + .5, u2 = fract(u + .5) - .5;
+    vec2 uv = vec2(u, asin(clamp(d.z, -1.0, 1.0)) / 3.14159 + .5);
+    vec2 gx = vec2(abs(dFdx(u)) < abs(dFdx(u2)) ? dFdx(u) : dFdx(u2), dFdx(uv.y)), gy = vec2(abs(dFdy(u)) < abs(dFdy(u2)) ? dFdy(u) : dFdy(u2), dFdy(uv.y));
+    float far = length(camPos - wp), nv = max(dot(n, v), 0.0);
+    if (look.x > 2.5) {                 // the Sun boils
+        float a = fine(d * 1.3 + time * .004, d).r, b = fine(d * 3.1 - time * .006, d).b, c = fine(d * 7.0 + a * .3 + time * .01, d).g;
+        float h = a * .45 + b * .35 + c * .35;
+        vec3 q = mix(vec3(1.0, .30, .04), vec3(1.0, .72, .22), smoothstep(.38, .62, h));
+        q = mix(q, vec3(1.0, .96, .72), smoothstep(.60, .74, h));
+        color = vec4(q * (.72 + .45 * nv), 1.0); return;
+    }
+    vec3 base = linear(textureGrad(mapTex, uv, gx, gy).rgb), c;
+    vec3 east = normalize(vec3(-d.y, d.x, .0001)), north = cross(d, east);
+    mat3 turn = mat3(p3d_ModelMatrix);
+    float sun = 1.0;
+    if (look.x < .5) {
+        vec2 px = vec2(1.0 / 2048.0, 1.0 / 1024.0);
+        float hx = textureGrad(highTex, uv + vec2(px.x, 0), gx, gy).r - textureGrad(highTex, uv - vec2(px.x, 0), gx, gy).r;
+        float hy = textureGrad(highTex, uv + vec2(0, px.y), gx, gy).r - textureGrad(highTex, uv - vec2(0, px.y), gx, gy).r;
+        n = normalize(n - turn * (east * hx + north * hy) * look.y * 3.4);
+        float close = smoothstep(900.0, 60.0, far);
+        if (close > 0.0) {              // sand and pebbles, for people who walk here
+            vec4 a = fine(lp * .012, d), b = fine(lp * .11, d), e = fine(lp * .75, d);
+            vec3 t = (a.rgb - .5) * .5 + (b.rgb - .5) * .55 + (e.rgb - .5) * .45;
+            n = normalize(n + turn * (t - d * dot(t, d)) * close * .75);
+            base *= 1.0 + close * ((a.r - .5) * .7 + (b.g - .5) * .6 + (e.b - .5) * .45);
+        }
+        sun = far < 400.0 ? shade(wp, normalize(wn)) : 1.0;
+    }
+    float nl = dot(n, SUN), day = max(nl, 0.0), round_ = dot(normalize(wn), SUN);
+    if (look.x < .5) c = base * (vec3(2.6, 2.52, 2.4) * day * sun * smoothstep(-.02, .10, round_) + vec3(.030, .036, .05));
+    else if (look.x < 1.5) {
+        vec3 x = textureGrad(highTex, uv, gx, gy).rgb;
+        float cloud = textureGrad(highTex, uv + vec2(time * .00035, 0.0), gx, gy).g, shadow = textureGrad(highTex, uv + vec2(time * .00035 + .0025, .002), gx, gy).g;
+        c = base * (vec3(2.9, 2.8, 2.65) * day * (1.0 - .45 * shadow) + .02);
+        c += vec3(3.2, 2.7, 2.0) * pow(max(dot(reflect(-v, n), SUN), 0.0), 60.0) * (1.0 - x.r) * (1.0 - cloud) * .55 * step(0.0, nl);
+        c = mix(c, vec3(2.0, 2.05, 2.12) * (day + .008), cloud * .92);
+        c += vec3(1.0, .62, .25) * x.b * smoothstep(.06, -.12, round_) * (1.0 - cloud * .8) * 1.5;
+    } else {
+        c = base * (vec3(1.95, 1.9, 1.8) * pow(day, .85) + .014);
+        if (ring.w > .5) {              // the shadow of the rings
+            float k = -dot(normalize(wn) * look.z, ring.xyz) / (dot(SUN, ring.xyz) + 1e-5);
+            float r = length(normalize(wn) * look.z + SUN * k) / look.z;
+            if (k > 0.0) c *= 1.0 - .62 * smoothstep(1.24, 1.34, r) * smoothstep(2.3, 2.2, r) * (1.0 - .7 * smoothstep(.03, .01, abs(r - 1.97)));
+        }
+    }
+    float edge = pow(1.0 - nv, 3.2);
+    c = mix(c, linear(air.rgb) * 2.9 * smoothstep(-.18, .5, round_), edge * .75 * air.w);
+    color = vec4(film(c), 1.0);
+}"""
+
+HALO_F = """#version 150
+""" + COMMON + """
+uniform vec3 camPos; uniform vec4 air; in vec3 wp, lp, wn; out vec4 color;
+void main() {
+    vec3 n = normalize(wn), v = normalize(wp - camPos);
+    float k = smoothstep(0.0, .29, dot(n, v));
+    color = vec4(air.rgb * k * k * .62 * air.a * smoothstep(-.28, .45, dot(n, SUN)), 1.0);
+}"""
+
+RING_F = """#version 150
+""" + COMMON + """
+uniform sampler2D noiseTex; uniform vec4 look, ring; in vec3 wp, lp, wn; out vec4 color;
+void main() {
+    float r = length(lp.xy) / ring.w, a;
+    float s = texture(noiseTex, vec2(r * 1.9, .31)).r * .5 + texture(noiseTex, vec2(r * 7.3, .73)).g * .3 + texture(noiseTex, vec2(r * 23.0, .17)).b * .2;
+    vec3 c = mix(vec3(.50, .42, .31), vec3(.95, .87, .72), smoothstep(.32, .66, s));
+    if (look.x < .5) {
+        a = smoothstep(1.22, 1.30, r) * smoothstep(2.32, 2.28, r) * (.30 + .85 * smoothstep(.30, .55, s));
+        a *= mix(.35, 1.0, smoothstep(1.46, 1.54, r));                          // thin inside
+        a *= 1.0 - .95 * smoothstep(.055, .035, abs(r - 2.0));                  // the dark gap
+        a *= 1.0 - .8 * smoothstep(.012, .006, abs(r - 2.21));
+    } else { c = vec3(.35, .42, .46); a = .5 * smoothstep(.02, .008, abs(r - 1.95)) + .25 * smoothstep(.012, .004, abs(r - 1.8)) + .2 * smoothstep(.012, .004, abs(r - 1.68)); }
+    vec3 q = wp - ring.xyz; float k = dot(q, SUN);
+    if (k < 0.0) c *= mix(.05, 1.0, smoothstep(.97, 1.03, length(q - SUN * k) / ring.w));       // the shadow of the planet
+    color = vec4(film(linear(c) * 2.5), clamp(a, 0.0, 1.0));
+}"""
+
+GLOW_F = """#version 150
+in vec2 q; out vec4 color;
+void main() {
+    float r = length(q), a = max(0.0, 1.0 - r);
+    vec3 c = vec3(1.0, .70, .34) * (a * a * a * .55 + .055 / (r + .05) * a);
+    color = vec4(c * smoothstep(.19, .21, r) + vec3(1.0, .75, .4) * .10 * step(r, .2), 1.0);
 }"""
 
 
