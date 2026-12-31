@@ -20,6 +20,10 @@ PAINTS = [("Red", (.72, .07, .06)), ("Blue", (.07, .24, .62)), ("Yellow", (.95, 
           ("Stealth black", (.15, .16, .18)), ("Army green", (.32, .36, .22)), ("Navy blue", (.10, .15, .30)),
           ("Desert tan", (.70, .59, .42))]
 
+NOTHING = (1e4,) * 4
+ZONES = ("nose", "left", "right", "tail")
+HALF_WING = .55         # a wing breaks off here
+
 _glow = None
 
 
@@ -69,6 +73,8 @@ class Plane:
         self.flaps, self.props, self.flames, self.glows, self.inside = [], [], [], [], []
         self.pod_list = []
         self.legs, self.swing, self.doors, self.bodies = [], [], [], []
+        self.rollers, self.turning = [], 0.0            # wheels that turn: (node, radius)
+        self.hurt = dict.fromkeys(ZONES, 0)             # 0 fine, 1 cracked, 2 broken off
         self.m, self.p = Mesh(), Mesh()     # fixed colours, and painted parts
         self.build()
         skin = numpy.array(sum((b.v for b in self.bodies + [self.m, self.p]), []), numpy.float32).reshape(-1, 3, 3)
@@ -78,6 +84,7 @@ class Plane:
             if mesh.count:
                 mesh.node(where, "body")
         self.set_paint(self.first_paint())
+        self.high = self.root.getTightBounds()[1].z     # top of the tail
 
     # ---------- colours ----------
 
@@ -153,12 +160,7 @@ class Plane:
         w = radius * .30
         for k in range(pairs):
             yy = (k - (pairs - 1) / 2) * radius * 2.25
-            for s in ((0,) if single else (-1, 1)):
-                at = (s * wide, yy, -long)
-                m.tube([(-w, radius * .55), (-w, radius * .86), (-w * .6, radius), (w * .6, radius), (w, radius * .86), (w, radius * .55)],
-                       RUBBER, axis="x", at=at, smooth=False, sides=22)
-                m.tube([(-w * .9, .02), (-w * .85, radius * .56), (w * .85, radius * .56), (w * .9, .02)], STEEL, axis="x",
-                       at=at, smooth=False, sides=14)
+            self.roller(holder, 0, yy, -long, radius, w, (0,) if single else (-wide, wide))
         m.node(holder)
         side = 1 if x > 0 else -1
         self.swing.append((holder, fold, side, long, top))
@@ -197,6 +199,27 @@ class Plane:
             leaf = d.node(np)
             leaf.setTwoSided(True)
             self.doors.append((np, bay, way, stays))
+
+    def roller(self, parent, x, y, z, radius, w, spots=(0,)):
+        """Wheels on one axle: they turn when the plane rolls. Spokes, bolts and a grooved tyre let you see it."""
+        np, m = parent.attachNewNode("wheel"), Mesh()
+        np.setPos(x, y, z)
+        for s in spots:
+            m.tube([(-w, radius * .55), (-w, radius * .86), (-w * .6, radius), (w * .6, radius), (w, radius * .86), (w, radius * .55)],
+                   RUBBER, axis="x", at=(s, 0, 0), smooth=False, sides=24)
+            m.tube([(-w * .72, .02), (-w * .70, radius * .56), (w * .70, radius * .56), (w * .72, .02)], IRON, axis="x", at=(s, 0, 0), smooth=False, sides=16)
+            m.tube([(-w * 1.02, .01), (-w * .98, radius * .17), (w * .98, radius * .17), (w * 1.02, .01)], STEEL, axis="x", at=(s, 0, 0), smooth=False, sides=10)
+            for k in range(5):
+                a = k * math.tau / 5
+                c, q = math.cos(a), math.sin(a)
+                for e in (-1, 1):
+                    m.bar((s + e * w * .80, c * radius * .10, q * radius * .10), (s + e * w * .80, c * radius * .56, q * radius * .56), radius * .15, w * .16, STEEL)
+            for k in range(12):         # grooves
+                a = k * math.tau / 12
+                m.box(s, math.cos(a) * radius * .985, math.sin(a) * radius * .985, w * 1.1, radius * .07, radius * .07, hexcol("3a3b3e", MATT))
+            m.box(s, 0, radius * .72, w * 2.04, radius * .10, radius * .16, hexcol("8d9094", MATT))      # a mark on the side of the tyre
+        m.node(np)
+        self.rollers.append((np, radius))
 
     @staticmethod
     def _under(skin, box):
@@ -347,6 +370,33 @@ class Plane:
         see_through(np, alpha)
         self.inside.append(np)
 
+    # ---------- damage ----------
+
+    def edges(self):
+        """Where broken parts end: nose (y), left and right wing (distance from the middle), top of the tail (z)."""
+        r, far, h = getattr(self, "R", self.length * .05), 1e4, self.hurt
+        return (self.length / 2 - r * 1.15 if h["nose"] > 1 else far, self.span * HALF_WING if h["left"] > 1 else far,
+                self.span * HALF_WING if h["right"] > 1 else far, r + (self.high - r) * .5 if h["tail"] > 1 else far)
+
+    def gone(self, x, y, z):
+        """Is this place on a part that broke off? Works for numbers and for whole lists of them."""
+        a, b, c, d = self.edges()
+        return (y > a) | (x < -b) | (x > c) | ((y < -self.length * .2) & (z > d))
+
+    def set_harm(self, zone, level):
+        self.hurt[zone] = level
+        self.root.setTwoSided(True)             # you can look into the broken end
+        self.root.setShaderInput("harm", tuple((0, .62, 1)[min(2, self.hurt[k])] for k in ZONES))
+        self.root.setShaderInput("cuts", self.edges())
+        self.root.setShaderInput("frame", (self.length / 2, self.span, getattr(self, "R", self.length * .05), 0))
+
+    def mend(self):
+        if any(self.hurt.values()):
+            self.hurt = dict.fromkeys(ZONES, 0)
+            self.root.clearTwoSided()
+            for name in ("harm", "cuts", "frame", "bodyMat"):
+                self.root.clearShaderInput(name)
+
     # ---------- every frame ----------
 
     def camera_spot(self, name):
@@ -355,7 +405,8 @@ class Plane:
     def hit_points(self):
         """Places that must not touch anything, measured from the middle of the plane."""
         n = self.length / 2
-        return [(0, n, 0), (0, -n * .95, .4), (self.span, n * .1 - self.sweep, .2), (-self.span, n * .1 - self.sweep, .2),
+        a, b = (HALF_WING if self.hurt[k] > 1 else 1 for k in ("right", "left"))      # a broken wing is shorter
+        return [(0, n, 0), (0, -n * .95, .4), (self.span * a, n * .1 - self.sweep * a, .2), (-self.span * b, n * .1 - self.sweep * b, .2),
                 (self.span * .5, n * .12 - self.sweep * .5, 0), (-self.span * .5, n * .12 - self.sweep * .5, 0),
                 (0, n * .4, 0), (0, -n * .4, 0), (0, -n * .85, self.length * .16)]
 
@@ -369,6 +420,15 @@ class Plane:
             np.setR(np.getR() + s.rpm * 1500 * dt)
             if disc:
                 disc.setAlphaScale(.24 * min(1, s.rpm * 2.2))
+        if s.ground:
+            self.turning = getattr(s, "roll_speed", s.speed)
+        else:                                   # in the air the wheels slowly stop
+            self.turning *= max(0, 1 - dt * .5)
+        if self.gear_up < .97 or not self.folds:
+            for np, r in self.rollers:
+                np.setP((np.getP() - math.degrees(self.turning * dt / r)) % 360)
+        if any(self.hurt.values()):
+            self.root.setShaderInput("bodyMat", self.root.getTop().getMat(self.root))
         ease = min(1, dt * 7)
         goals = {"left": s.steer * 22 + s.flaps * 2, "right": -s.steer * 22 + s.flaps * 2, "up": -s.lift * 22,
                  "rudder": s.steer * 20, "flap": s.flaps * 13, "spoiler": -48 * s.spoil}
@@ -383,7 +443,7 @@ class Plane:
             f.setSy(max(.05, burn) * (1 + .12 * math.sin(t * 47) + .07 * math.sin(t * 81)))
         for np, kind in self.glows:
             on = s.lights and (kind != "strobe" or t % 1.1 < .09) and (kind != "land" or self.gear_up < .5)
-            np.show() if on else np.hide()
+            np.show() if on and not (self.edges() != NOTHING and self.gone(*np.getPos())) else np.hide()
         goal = 0.0 if s.gear_down or not self.folds else 1.0
         if goal != self.gear_up or dt == 0:
             self.gear_up += max(-dt * .24, min(dt * .24, goal - self.gear_up))

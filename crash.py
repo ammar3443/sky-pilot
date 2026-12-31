@@ -2,7 +2,7 @@
 import math
 import random
 
-import numpy as np
+import numpy as np  # noqa: E402
 from panda3d.core import (CardMaker, ColorBlendAttrib, Geom, GeomNode, GeomTriangles, NodePath, Point3, TransformState,
                           Vec3, Vec4)
 
@@ -10,8 +10,9 @@ import shaders
 from world import NO_SHADOW
 
 
-def split(plane):
-    """Cuts a finished plane into nose, middle, tail, wings and engines. Returns (name, middle point, node) for each."""
+def split(plane, zone=None):
+    """Cuts a finished plane into nose, middle, tail, wings and engines. Returns (name, middle point, node) for each.
+    With a zone (left, right, nose or tail) it gives only the part that has just broken off there."""
     n, wide = plane.length / 2, getattr(plane, "R", plane.length * .055) * 1.12
     skip = {np_.node() for np_, _ in plane.glows} | {d.node() for _, d in plane.props if d}
     for f in plane.flames:
@@ -35,13 +36,19 @@ def split(plane):
             x, y, z = c.T
             rough = np.sin(np.arctan2(z, x) * 5.0) * .35 + np.sin(np.arctan2(z, x) * 13.0) * .2      # a torn edge, not a clean cut
             t = y + rough * min(2, plane.length * .05)
+            if zone:
+                where = np.where(plane.gone(x, y, z) & {"left": x < -wide, "right": x > wide, "nose": y > 0, "tail": y < 0}[zone], 20, -1)
+                for w in np.unique(where[where >= 0]):
+                    lots.setdefault(int(w), []).append((part, g, np.nonzero(where == w)[0], c[where == w]))
+                continue
             where = np.where(t > n * .42, 0, np.where(t > -n * .08, 1, np.where(t > -n * .55, 2, 3)))
             far = (np.abs(x) > wide) & (y > -n * .62)
             where = np.where(far, np.where(x > 0, 4, 6) + (np.abs(x) + rough > plane.span * .55), where)
             for k, (px, py, pz, r, long) in enumerate(plane.pod_list):
                 near = (np.hypot(x - px, z - pz) < r * 1.12) & (y < py + r * .3) & (y > py - long * 1.1)
                 where = np.where(near, 8 + k, where)
-            for w in np.unique(where):
+            where = np.where(plane.gone(x, y, z), -1, where)            # already lost earlier
+            for w in np.unique(where[where >= 0]):
                 lots.setdefault(int(w), []).append((part, g, np.nonzero(where == w)[0], c[where == w]))
     out = []
     for w, bits in lots.items():
@@ -68,6 +75,9 @@ def split(plane):
             q.setMat(part.getMat(plane.root))
             q.setPos(q.getPos() - mid)
             q.setTwoSided(True)
+        piece.setShaderInput("frame", (1e4, 1e4, max(.8, plane.length * .05), .8))
+        piece.setShaderInput("harm", (0, 0, 0, 0))
+        piece.setShaderInput("cuts", (1e4, 1e4, 1e4, 1e4))
         size = sorted(float(q) for q in high - low)
         out.append((w, mid, piece, max(.15, size[0] * .42), size[2]))
     return out
@@ -75,11 +85,9 @@ def split(plane):
 
 class Wreck:
     """All the pieces and fires of one crash."""
-    def __init__(self, game, wet):
-        self.g, self.wet, self.t, self.smoke = game, wet, 0.0, 0.0
+    def __init__(self, game, wet, wall=False, boom=1.0):
+        self._start(game, wet)
         plane, root = game.plane, game.plane.root
-        self.root = game.render.attachNewNode("wreck")
-        self.pieces, self.fires, self.balls = [], [], []
         a, b = math.radians(game.h), math.radians(game.p)
         go = Vec3(-math.sin(a) * math.cos(b), math.cos(a) * math.cos(b), math.sin(b)) * min(70, game.hit_speed)
         self.where = self.middle = Vec3(game.pos)
@@ -89,11 +97,14 @@ class Wreck:
             np_.setHpr(root.getHpr())
             out = np_.getPos() - game.pos
             out.normalize()
-            keep = {0: .30, 1: .24, 2: .30, 3: .36}.get(w, .42 if w < 8 else .62)
+            push = .3 if wall else 1        # a building stops most of the plane
+            keep = push * {0: .30, 1: .24, 2: .30, 3: .36}.get(w, .42 if w < 8 else .62)
+            if wall and 4 <= w < 8:
+                keep = -.12                 # the wings are torn off and drop in front of it
             v = go * keep * random.uniform(.8, 1.15) + out * random.uniform(3, 9) + Vec3(random.gauss(0, 2.5), random.gauss(0, 2.5), random.uniform(4, 11 if w < 8 else 15))
             spin = Vec3(random.gauss(0, 50), random.gauss(0, 60), random.gauss(0, 90)) * (6 / max(6, size))
             self.pieces.append([np_, v, spin, rest, size, 0.0])
-        self.size = 1.5 + plane.length * .11
+        self.size = (1.5 + plane.length * .11) * boom
         if not wet:
             big = sorted(self.pieces, key=lambda q: -q[4])
             for q in big[:4] + [q for q in self.pieces if q[0].getName() in ("piece8", "piece9")]:
@@ -101,6 +112,11 @@ class Wreck:
             for k in range(13):
                 self._ball(Vec3(random.gauss(0, 1), random.gauss(0, 1), abs(random.gauss(.5, .8))) * self.size * .55, self.size * random.uniform(.9, 1.7),
                            random.uniform(1.0, 2.3), k * .045)
+
+    def _start(self, game, wet):
+        self.g, self.wet, self.t, self.smoke = game, wet, 0.0, 0.0
+        self.root = game.render.attachNewNode("wreck")
+        self.pieces, self.fires, self.balls = [], [], []
 
     def _card(self, mode):
         cm = CardMaker("fire")
@@ -163,6 +179,7 @@ class Wreck:
                         spin *= 0
             np_.setPos(p)
             np_.setHpr(np_.getHpr() + spin * dt)
+            np_.setShaderInput("bodyMat", g.render.getMat(np_))
             burnt = 1 if self.wet else max(.24, 1 - self.t * .16)
             np_.setColorScale(burnt, burnt, burnt, 1)
         for b in list(self.balls):
@@ -206,3 +223,22 @@ class Wreck:
 
     def remove(self):
         self.root.removeNode()
+
+
+class Loose(Wreck):
+    """Part of a wing, the nose or the tail that broke off while the rest of the plane goes on."""
+    def __init__(self, game, zone):
+        self._start(game, False)
+        self.where = self.middle = Vec3(game.pos)
+        self.size, root = 1, game.plane.root
+        a, b = math.radians(game.h), math.radians(game.p)
+        go = Vec3(-math.sin(a) * math.cos(b), math.cos(a) * math.cos(b), math.sin(b)) * game.speed
+        side = game.render.getRelativeVector(root, Vec3({"left": -1, "right": 1}.get(zone, 0), 0, .4))
+        for _, mid, np_, rest, size in split(game.plane, zone):
+            np_.reparentTo(self.root)
+            np_.setPos(game.render.getRelativePoint(root, mid))
+            np_.setHpr(root.getHpr())
+            spin = Vec3(random.uniform(-40, 40), random.uniform(60, 130) * random.choice((-1, 1)), random.uniform(70, 150) * random.choice((-1, 1))) * (6 / max(6, size))
+            self.pieces.append([np_, go * .62 + side * 5 + Vec3(0, 0, 3), spin, rest, size, 0.0])
+        if game.speed > 20 and self.pieces and zone in ("left", "right"):
+            self._fire(self.pieces[0][0], 1 + self.pieces[0][4] * .12)

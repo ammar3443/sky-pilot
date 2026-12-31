@@ -791,7 +791,7 @@ class Warbird(Plane):
         self.light(0, 1.0, -.75, (1, .96, .85), .8, "land")
         q = Mesh()
         q.bar((0, -4.2, .15), (0, -4.35, -.15), .06, .08, STEEL)
-        q.tube([(-.05, .02), (-.05, .14), (.05, .14), (.05, .02)], RUBBER, axis="x", at=(0, -4.38, -.2), smooth=False)
+        self.roller(self.gear, 0, -4.38, -.2, .14, .05)
         q.node(self.gear)
         c = Mesh()
         self.pilot(c, 0, -.75, .98, CLOTH)
@@ -840,24 +840,20 @@ class Biplane(Plane):
             self.flap("up", (s * .15, -3.68, .31), (s * 1.5, -3.64, .31), .4)
             self.flap("left" if s < 0 else "right", (s * 2.2, -.22, -.31), (s * 4.3, -.19, -.2), .28)
             m.bar((s * .35, .9, -.45), (s * .95, .95, -1.35), .07, .14, CREAM)
-            m.tube([(-.10, .02), (-.10, .37), (.10, .37), (.10, .02)], RUBBER, axis="x", at=(s * 1.02, .95, -1.38), smooth=False, sides=20)
-            self.painted_wheel(s)
+            self.roller(self.gear, s * 1.02, .95, -1.38, .37, .10)
             self.star(s * 3.0, 1.2, 1.80, .42)
             self.light(s * 4.9, 1.4, 1.75, (.15, 1, .3) if s > 0 else (1, .1, .08), .4)
         m.bar((-.95, .95, -1.35), (.95, .95, -1.35), .06, .1, STEEL)
         self.fin(p, 0, -2.6, 1.0, .3, 1.35, .45, .6, WHITE, 0, .045)
         self.rudder_at(0, -3.62, .22, .5, 1.15, .02, WHITE, .035)
         m.bar((0, -3.4, .1), (0, -3.6, -.25), .04, .06, STEEL)
-        m.tube([(-.04, .02), (-.04, .11), (.04, .11), (.04, .02)], RUBBER, axis="x", at=(0, -3.62, -.30), smooth=False)
+        self.roller(self.gear, 0, -3.62, -.30, .11, .04)
         for y in (-1.15, .2):
             m.tube([(.42, .44), (.55, .46), (.58, .40), (.44, .36)], hexcol("3c2416", MATT), axis="z", at=(0, y, .03), sides=24)
         c = Mesh()
         self.pilot(c, 0, -1.15, .98, CLOTH)
         c.node(self.shell)
         self.inside.append(self.shell.getChild(self.shell.getNumChildren() - 1))
-
-    def painted_wheel(self, s):
-        self.p.tube([(-.105, .02), (-.105, .2), (.105, .2), (.105, .02)], WHITE, axis="x", at=(s * 1.02, .95, -1.38), smooth=False, sides=14)
 
     def star(self, x, y, z, r):
         pts = []
@@ -912,10 +908,10 @@ class Trainer(Plane):
             self.flap("up", (s * .15, -4.58, .44), (s * 1.75, -4.44, .44), .4)
             m.bar((s * .35, .1, -.55), (s * 1.12, .0, -1.40), .10, .10, WHITE)
             p.tube([(-.55, .02), (-.3, .13), (.2, .15), (.5, .02)], WHITE, at=(s * 1.18, 0, -1.28), sides=12)
-            m.tube([(-.08, .02), (-.08, .30), (.08, .30), (.08, .02)], RUBBER, axis="x", at=(s * 1.18, 0, -1.45), smooth=False, sides=20)
+            self.roller(self.gear, s * 1.18, 0, -1.45, .30, .08)
             self.light(s * 5.7, .5, 1.27, (.15, 1, .3) if s > 0 else (1, .1, .08), .4)
         m.bar((0, 2.5, -.5), (0, 2.65, -1.4), .07, .07, STEEL)
-        m.tube([(-.07, .02), (-.07, .26), (.07, .26), (.07, .02)], RUBBER, axis="x", at=(0, 2.68, -1.49), smooth=False, sides=20)
+        self.roller(self.gear, 0, 2.68, -1.49, .26, .07)
         self.fin(p, 0, -3.1, 1.6, .5, 2.05, 1.05, .75, hexcol("d23c2a"), 0, .06)
         self.rudder_at(0, -4.72, .45, .5, 1.5, .10, WHITE, .05)
         h = Hull([(-4.7, .10, .42), (-3.0, .30, .30), (-1.3, .56, .08), (.3, .66, -.02), (1.6, .60, -.08), (2.7, .50, -.10), (3.15, .36, -.10)], .98, 1.0)

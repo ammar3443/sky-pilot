@@ -234,7 +234,7 @@ class Gate:
         c.node(self.cab)
         sign = Mesh()
         sign.box(175.7, y + 13, Z + 11.2, .5, 9, 3.0, hexcol("11151b"))
-        sign.node(root)
+        self.signs = [sign.node(root)]
         t = TextNode("gate")
         if font:
             t.setFont(font)
@@ -243,6 +243,7 @@ class Gate:
         t.setTextColor(1, .82, .22, 1)
         np_ = root.attachNewNode(t)
         np_.setPosHprScale(175.4, y + 13, Z + 10.5, -90, 0, 0, 2.0, 2.0, 2.0)
+        self.signs.append(np_)
         np_.setShaderOff(5)
         self.path = [tuple(a), tuple(a + d * .5), tuple(b), (b.x, self.door.y + 1.2, b.z), tuple(b)]
         self.shift = 0.0
@@ -259,7 +260,7 @@ class Airport:
         self.root = game.render.attachNewNode("airport life")
         rnd = random.Random(3)
         w = game.world
-        m, glow = Mesh(), Mesh()
+        m, glow, people = Mesh(), Mesh(), Mesh()
         for x, y in FLOODS:         # tall lamp posts
             m.tube([(0, .35), (23, .2)], STEEL, axis="z", at=(x, y, Z), sides=8)
             m.box(x, y, Z + 23.5, .8, 5.2, 1.6, DARK)
@@ -279,8 +280,10 @@ class Airport:
         m.box(72, -190, Z + .075, .22, 780, .02, hexcol("e8b21c", MATT))
         # people waiting behind the windows of the terminal
         for k in range(26):
-            person(m, 172.5 + rnd.uniform(-1, 1), -270 + k * 12 + rnd.uniform(-3, 3), Z, rnd, vest=rnd.random() < .35)
+            person(people, 172.5 + rnd.uniform(-1, 1), -270 + k * 12 + rnd.uniform(-3, 3), Z, rnd, vest=rnd.random() < .35)
         m.node(self.root, "posts")
+        people.node(self.root, "waiting")
+        w.attached += [(self.root.find("waiting"), 196, -270 + k * 20) for k in range(16)]
         glow.node(self.root, "lamps").setShaderInput("look", (3, 0, 0, 0))
         t = TextNode("name")
         if game.font:
@@ -290,6 +293,7 @@ class Airport:
         t.setTextColor(1, 1, 1, 1)
         np_ = self.root.attachNewNode(t)
         np_.setPosHprScale(172, -120, Z + 19.4, -90, 0, 0, 8, 8, 8)
+        w.attached += [(np_, 196, -160 + k * 16) for k in range(6)] + [(q, 196, gate.path[0][1]) for gate in self.gates for q in gate.signs]
         np_.setShaderOff(5)
 
         self.walkers = []

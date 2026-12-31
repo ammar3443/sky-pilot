@@ -248,6 +248,29 @@ class Cockpit:
         m.box(x, y - .1, -.72, .5, .55, .12, LEATHER)
         m.box(x, y - .38, -.36, .5, .12, .75, LEATHER)
 
+    def floor(self, x0, x1, deep, front, back=-1.25, side=GREY, mat="3b3f44", at=0.0, legs="33415c"):
+        """The floor with a rubber mat, closed walls round your feet, pedals, and your own legs. at: where the pilot sits."""
+        m, mid, wide = self.body, (x0 + x1) / 2, x1 - x0
+        m.box(mid, (front + back) / 2, deep - .03, wide + .1, front - back + .1, .06, TRIM)
+        for k in range(int((front - back - .1) / .06)):         # ribs of the mat
+            m.box(mid, back + .08 + k * .06, deep + .006, wide - .06, .036, .014, hexcol(mat, MATT))
+        m.box(mid, front, deep / 2 - .30, wide + .1, .05, -deep - .50, side)
+        for s, x in ((-1, x0), (1, x1)):
+            m.box(x, (front + back) / 2, (deep - .55) / 2, .05, front - back, -deep - .5, side)
+        m.box(mid, back, deep / 2 - .1, wide + .1, .05, -deep + .1, side)
+        for s in (-1, 1):       # rudder pedals
+            x = at + s * .13
+            m.bar((x, front - .02, deep + .34), (x, front - .16, deep + .16), .03, .03, STEEL)
+            m.hexa([(x - .055, front - .20, deep + .08), (x + .055, front - .20, deep + .08), (x + .055, front - .17, deep + .07), (x - .055, front - .17, deep + .07)],
+                   [(x - .055, front - .14, deep + .25), (x + .055, front - .14, deep + .25), (x + .055, front - .11, deep + .24), (x - .055, front - .11, deep + .24)], hexcol("8b9097", METAL))
+            # legs and shoes
+            cloth, shoe, knee = hexcol(legs, MATT), hexcol("1b1a1a", MATT), (at + s * .15, .30, -.56)
+            foot = (x, front - .27, deep + .13)
+            m.bar((at + s * .10, -.12, -.60), knee, .15, .14, cloth)
+            m.ball(*knee, .078, cloth, 7, 10)
+            m.bar(knee, foot, .11, .11, cloth)
+            m.bar((x, front - .33, deep + .07), (x, front - .17, deep + .16), .095, .07, shoe)
+
     # ---------- the kinds of cockpit ----------
 
     def _deck(self):
@@ -301,6 +324,7 @@ class Cockpit:
         self.buttons(o, .17, -.01, 7, 3)
         self.buttons(o, 0, -.13, 17, 2)
         m.box(0, -1.22, -.2, 2.1, .06, 1.6, GREY)
+        self.floor(-.98, .98, -1.12, .95)
         self.seat(0)
         self.seat(.68)
 
@@ -346,6 +370,7 @@ class Cockpit:
         for s in (-1, 1):       # sun visors
             m.box(c + s * .26, .47, .285, .34, .16, .012, hexcol("4c5a4a", MATT))
         m.box(c, -1.12, -.2, 1.2, .05, 1.2, hexcol("8b8272", MATT))
+        self.floor(c - .62, c + .62, -1.08, .85, -1.12, hexcol("8b8272", MATT), "5b5348")
         self.seat(0)
         self.seat(.48)
 
@@ -411,6 +436,7 @@ class Cockpit:
         self.words.append(("height", self.text(h, .066, .056, .015, colour=col)))
         self.words.append(("heading", self.text(h, 0, .072, .015, colour=col)))
         m.box(0, -.42, -.2, .5, .14, 1.0, hexcol("2f3430", MATT))
+        self.floor(-.56, .56, -1.08, .85, -.95, TRIM, "2b2e31", legs="4b5540")
         self.seat(0, -.02)
 
     def _warbird(self):
@@ -448,6 +474,7 @@ class Cockpit:
         self.lever("flaps", -.28, .52, -.40, .10, hexcol("d8d8d2"))
         self.stick(0, .42, -.62)
         m.box(0, -.42, -.2, .5, .1, .9, GREEN)
+        self.floor(-.48, .48, -1.06, .80, -.95, GREEN, "5c6355", legs="6b5a3a")
         self.seat(0, -.02)
 
     def _open(self):
@@ -472,6 +499,7 @@ class Cockpit:
         self.lever("flaps", -.28, .53, -.40, .09, hexcol("d8d8d2"))
         self.stick(0, .42, -.62)
         m.box(0, -.42, -.55, .7, .1, .6, LEATHER)
+        self.floor(-.48, .48, -1.06, .78, -.95, WOOD, "6b4a2c", legs="6b5a3a")
         self.seat(0, -.02)
 
     # ---------- every frame ----------

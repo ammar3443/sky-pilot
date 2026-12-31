@@ -10,6 +10,7 @@ from panda3d.core import (BitMask32, BoundingSphere, CullBinManager, LODNode, Po
 import shaders
 from layout import (CELL, CELLS, CITY, CITY_BLOCK, CITY_STREET, GROUND, HALF, ROADS, RUNWAYS, SIZE, TOWN_BLOCK,
                     TOWN_STREET, TOWNS)
+from ruin import Building, Ruin
 from shapes import GLASSY, MATT, METAL, Mesh, from_arrays, hexcol
 
 NO_SHADOW = BitMask32.bit(5)        # things hidden from the shadow camera
@@ -26,6 +27,7 @@ class World:
         self.h = np.load(texture.path("height.npy"))
         self.rows = self.h.tolist()         # plain lists are quicker for single look-ups
         self.solids, self.boxes = {}, 0
+        self.blocks, self.attached, self.ruins, self.last = [], [], [], None      # meshes with buildings in them, signs, broken buildings, last thing hit
         self._land()
         self._airports()
         self._buildings()
@@ -57,23 +59,56 @@ class World:
     def on_runway(x, y):
         return any(abs(x - cx) < w + 4 and abs(y - cy) < l + 15 for cx, cy, w, l in RUNWAYS)
 
-    def solid(self, x, y, z0, z1, w, l=None, name="a building"):
-        """Something you can crash into: a box, or a round thing if l is left out."""
-        thing = (x, y, z0, z1, w, l, name)
+    def solid(self, x, y, z0, z1, w, l=None, name="a building", owner=None):
+        """Something you can crash into: a box, or a round thing if l is left out. owner: the Building it is part of."""
+        return self.put_solid((x, y, z0, z1, w, l, name, owner))
+
+    def building(self, x, y, z0, z1, w, l, name="a building", reach=None):
+        """A solid that can break. reach: the outline of everything that belongs to it (half width, half length)."""
+        b = Building(self, name, x, y, *(reach or (w, l)), z0)
+        b.add(self.solid(x, y, z0, z1, w, l, name, b))
+        return b
+
+    def unsolid(self, things):
+        for t in things:
+            for i in range(int((t[0] - t[4]) // 50), int((t[0] + t[4]) // 50) + 1):
+                r = t[5] if t[5] is not None else t[4]
+                for j in range(int((t[1] - r) // 50), int((t[1] + r) // 50) + 1):
+                    lot = self.solids.get((i, j), [])
+                    lot[:] = [q for q in lot if q is not t]
+
+    def smash(self, game, b, spot, go, energy):
+        """Something flew into a building."""
+        if not b.ruin:
+            b.ruin = Ruin(game, b)
+            self.ruins.append(b.ruin)
+        b.ruin.hit(spot, go, energy)
+        while len(self.ruins) > 6:          # only so many broken buildings at once
+            self.ruins.pop(0).put_back()
+
+    def mend(self):
+        for r in self.ruins:
+            r.put_back()
+        self.ruins = []
+        for np_, _, _ in self.attached:
+            np_.show()
+
+    def put_solid(self, thing):
+        x, y, z0, z1, w, l = thing[:6]
         reach = l if l is not None else w
         for i in range(int((x - w) // 50), int((x + w) // 50) + 1):
             for j in range(int((y - reach) // 50), int((y + reach) // 50) + 1):
                 self.solids.setdefault((i, j), []).append(thing)
         self.boxes += 1
+        return thing
 
     def hit(self, x, y, z):
         """What is at this point? None if nothing."""
-        for sx, sy, z0, z1, w, l, name in self.solids.get((int(x // 50), int(y // 50)), ()):
+        for thing in self.solids.get((int(x // 50), int(y // 50)), ()):
+            sx, sy, z0, z1, w, l, name, _ = thing
             if z0 <= z <= z1:
-                if l is None:
-                    if (x - sx) ** 2 + (y - sy) ** 2 < w * w:
-                        return name
-                elif abs(x - sx) < w and abs(y - sy) < l:
+                if (x - sx) ** 2 + (y - sy) ** 2 < w * w if l is None else abs(x - sx) < w and abs(y - sy) < l:
+                    self.last = thing
                     return name
         return None
 
@@ -136,7 +171,7 @@ class World:
         white, steel = hexcol("d9dcdf"), hexcol("9aa3ad", METAL)
         # terminal: long glass front, curved roof and bridges to the planes
         m.box(196, -120, z + 6, 40, 330, 12, hexcol("c3c8cc"))
-        self.solid(196, -120, z, z + 19, 24, 166, "the terminal")
+        self.building(196, -120, z, z + 19, 24, 166, "the terminal", (25, 172))
         for k in range(22):
             y0, y1 = -290 + k * 15.45, -290 + (k + 1) * 15.45
             for i in range(8):
@@ -148,7 +183,7 @@ class World:
         plain.tube([(0, 5), (30, 3.6), (42, 4.2)], hexcol("d5d2c8"), axis="z", at=(170, 140, z), sides=14)
         plain.tube([(42, 5.5), (43, 7), (47.5, 8.2)], [white, hexcol("2d4a5e", GLASSY)], axis="z", at=(170, 140, z), sides=10, smooth=False)
         plain.tube([(47.5, 8.6), (49, 8.6), (50, 2), (58, .15)], [white, white, hexcol("c0392b")], axis="z", at=(170, 140, z), sides=10, smooth=False)
-        self.solid(170, 140, z, z + 50, 8, None, "the control tower")
+        self.building(170, 140, z, z + 50, 5, 5, "the control tower", (8.7, 8.7))
 
         def hangar(x, y, w, l, high, colour, door=-1):
             for i in range(12):
@@ -162,7 +197,7 @@ class World:
             for k in range(6):
                 plain.box(x + door * (l + .15), y + (k - 2.5) * w * .24, z + high * .36, .3, w * .235, high * .72,
                           hexcol("6f7a84" if k % 2 else "7b8690"))
-            self.solid(x, y, z, z + high, l, w, "a hangar")
+            self.building(x, y, z, z + high, l, w, "a hangar", (l + .4, w))
         for y in (240, 320, 400, 480):
             hangar(176, y, 30, 24, 21, hexcol("8fa3b3" if y % 160 else "a9b4bc"))
         for y in (-1590, -1520, -1450, -1380, -1310, -1240):
@@ -174,7 +209,7 @@ class World:
                        at=(x, y, z + 7), sides=10, smooth=False)
         for k in range(3):
             plain.tube([(0, 7), (9, 7), (10.5, .1)], hexcol("e4e6e6"), axis="z", at=(222 + k * 18, 200, z), sides=16, smooth=False)
-            self.solid(222 + k * 18, 200, z, z + 10, 7, None, "a fuel tank")
+            self.building(222 + k * 18, 200, z, z + 10, 6.5, 6.5, "a fuel tank", (7.1, 7.1))
         for k in range(12):
             x, y = 148 + self.rnd.uniform(-3, 3), -285 + k * 38
             colour = hexcol(self.rnd.choice(["f2b01e", "e8eaec", "2f6fb0", "c8402f"]))
@@ -184,8 +219,8 @@ class World:
                 for sy in (-1.4, 2.2):
                     plain.box(x + sx, y + sy, z + .4, .3, .8, .8, hexcol("151515", MATT))
             self.solid(x, y + .5, z, z + 2.4, 1.2, 3, "a truck")
-        m.node(self.root, "terminal").setShaderInput("look", (2, 0, 0, 0))
-        plain.node(self.root, "airport")
+        self.blocks += [m.node(self.root, "terminal"), plain.node(self.root, "airport")]
+        self.blocks[0].setShaderInput("look", (2, 0, 0, 0))
 
     def _buildings(self):
         rnd = self.rnd
@@ -216,12 +251,12 @@ class World:
                         tall = 14 + rnd.random() ** 1.6 * 45 + centre * rnd.uniform(25, 150)
                         m, colour = mesh(x, y), rnd.choice(walls)
                         m.box(x, y, z + tall / 2 - 1, w1 * 2, w2 * 2, tall + 2, colour)
-                        self.solid(x, y, z, z + tall, w1, w2)
+                        b = self.building(x, y, z, z + tall, w1, w2)
                         top = z + tall
                         if tall > 60 and rnd.random() < .7:
                             up = tall * rnd.uniform(.15, .35)
                             m.box(x, y, top + up / 2, w1 * 1.35, w2 * 1.35, up, colour)
-                            self.solid(x, y, top, top + up, w1 * .68, w2 * .68)
+                            b.add(self.solid(x, y, top, top + up, w1 * .68, w2 * .68, "a building", b))
                             top += up
                             if rnd.random() < .5:
                                 m.tube([(0, .7), (rnd.uniform(14, 32), .12)], hexcol("9aa3ad", METAL), axis="z", at=(x, y, top), sides=6)
@@ -252,10 +287,10 @@ class World:
         city = self.root.attachNewNode("city")
         for m in meshes.values():
             if m.count:
-                m.node(city, "blocks")
+                self.blocks.append(m.node(city, "blocks"))
         city.setShaderInput("look", (2, 0, 0, 0))
 
-    def _house(self, m, x, y, z, w, l, high, wall, tile):
+    def _house(self, m, x, y, z, w, l, high, wall, tile, alone=True):
         m.box(x, y, z + high / 2 - .5, w * 2, l * 2, high + 1, wall)
         e, up, top = .7, z + high, z + high + l * .72       # pitched roof with eaves
         a = [(x - w - e, y - l - e, up - .3), (x + w + e, y - l - e, up - .3), (x + w + e, y + l + e, up - .3), (x - w - e, y + l + e, up - .3)]
@@ -267,14 +302,17 @@ class World:
         m.tri((x + w, y - l, up), (x + w, y + l, up), (x + w, y, top - .25), wall, inside)
         m.quad(*a, hexcol("6d675c", MATT), (x, y, up + 2))
         m.box(x + w * .5, y + l * .35, top - .2, .9, .9, 2.4, hexcol("8d5a48", MATT))
-        self.solid(x, y, z, z + high + l * .4, w, l, "a house")
+        if alone:
+            self.building(x, y, z, z + high + l * .4, w, l, "a house")
 
     def _church(self, m, x, y, z):
         stone, slate = hexcol("c8bfa9"), hexcol("4a525c", MATT)
-        self._house(m, x + 8, y, z, 14, 7, 10, stone, slate)
+        self._house(m, x + 8, y, z, 14, 7, 10, stone, slate, False)
         m.box(x - 12, y, z + 11, 8, 8, 22, stone)
         m.tube([(22, 5.8), (40, .05)], slate, axis="z", at=(x - 12, y, z), sides=4, smooth=False)
-        self.solid(x - 12, y, z, z + 34, 4, 4, "the church")
+        b = self.building(x + 8, y, z, z + 13, 14, 7, "the church")
+        b.x, b.w, b.l = x + 3, 20, 7.8
+        b.add(self.solid(x - 12, y, z, z + 34, 4, 4, "the church", b))
 
     def _trees(self):
         trees = np.load(self.texture.path("trees.npy"))

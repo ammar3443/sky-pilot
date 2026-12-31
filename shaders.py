@@ -79,32 +79,92 @@ vec3 lit(vec3 base, vec3 n, vec3 v, float gloss, float metal, float sun, float a
 }
 """).replace("999", str(len(FLOODS))).replace("@@", ", ".join("vec2(%.1f, %.1f)" % f for f in FLOODS))
 
+# Damage. harm: how badly the nose, left wing, right wing and tail are cracked (0 to 1). cuts: where they are broken off.
+# frame: half the length, half the wingspan, body radius, cracks everywhere. bodyMat turns a place in the world into a place on the plane.
+HURT = """
+uniform mat4 bodyMat; uniform vec4 harm, cuts, frame;
+vec3 bend(vec3 b) {         // the nose crumples, a cracked wing hangs down, the tail leans over
+    vec3 d = vec3(0.0);
+    float k = smoothstep(frame.x * .60, frame.x, b.y) * harm.x, j = sin(b.x * 6.1 / frame.z + b.z * 4.3) * .5 + sin(b.y * 5.7 + b.z * 7.1 / frame.z) * .5;
+    d.y -= k * frame.z * 1.15 * (1.0 + .45 * j);
+    d.xz += k * frame.z * .22 * vec2(sin(b.y * 4.0 + b.z * 5.0), sin(b.y * 5.0 + b.x * 6.0) - .6);
+    float t = max(abs(b.x) / frame.y - .5, 0.0);
+    d.z -= t * frame.y * .34 * (b.x < 0.0 ? harm.y : harm.z);
+    d.x += smoothstep(-frame.x * .55, -frame.x, b.y) * harm.w * max(b.z, 0.0) * .16;
+    return d;
+}
+"""
+
 THING_V = """#version 150
 uniform mat4 p3d_ModelViewProjectionMatrix, p3d_ModelMatrix;
 uniform vec4 look; uniform float time;
-in vec4 p3d_Vertex; in vec3 p3d_Normal; in vec4 p3d_Color;
-out vec3 wp, lp, wn, ln; out vec4 col;
+""" + HURT + """in vec4 p3d_Vertex; in vec3 p3d_Normal; in vec4 p3d_Color;
+out vec3 wp, lp, wn, ln, bp; out vec4 col;
 void main() {
     gl_Position = p3d_ModelViewProjectionMatrix * p3d_Vertex;
     lp = p3d_Vertex.xyz; ln = p3d_Normal; col = p3d_Color;
     wp = (p3d_ModelMatrix * p3d_Vertex).xyz;
     wn = mat3(p3d_ModelMatrix) * p3d_Normal;
+    if (frame.x > 0.0) {
+        bp = (bodyMat * vec4(wp, 1.0)).xyz;
+        vec3 d = bend(bp);
+        gl_Position = p3d_ModelViewProjectionMatrix * vec4(lp + d, 1.0);
+        wp += mat3(p3d_ModelMatrix) * d;
+    } else bp = vec3(0.0);
 }"""
 
-# look.x: 0 plain, 1 aircraft skin, 2 buildings, 3 glowing, 4 writing, 5 tail picture, 6 airliner body, 7 trees
+TORN = """
+uniform sampler2D noiseTex;
+float torn(vec3 b) {        // how far this spot is from a broken edge; below 0 it is gone
+    float side = (b.x < 0.0 ? cuts.y : cuts.z) - abs(b.x);
+    float e = min(min(cuts.x - b.y, side), b.y < -frame.x * .4 ? cuts.w - b.z : 1e4);
+    if (e > 4.0) return e;
+    return e + (texture(noiseTex, b.yz * .21 + b.x * .13).g - .5) * 2.2 * min(1.0, frame.z) + (texture(noiseTex, b.xy * .9).b - .5) * .5 * min(1.0, frame.z);
+}
+"""
+
+# the shadow of a broken plane is broken too
+SHADE_V = """#version 150
+uniform mat4 p3d_ModelViewProjectionMatrix, p3d_ModelMatrix;
+in vec4 p3d_Vertex; out vec3 bp;
+""" + HURT + """
+void main() {
+    bp = vec3(0.0); vec3 d = vec3(0.0);
+    if (frame.x > 0.0) { bp = (bodyMat * p3d_ModelMatrix * p3d_Vertex).xyz; d = bend(bp); }
+    gl_Position = p3d_ModelViewProjectionMatrix * vec4(p3d_Vertex.xyz + d, 1.0);
+}"""
+SHADE_F = """#version 150
+""" + HURT + TORN + """
+in vec3 bp; out vec4 color;
+void main() { if (frame.x > 0.0 && torn(bp) < 0.0) discard; color = vec4(1.0); }"""
+
+# look.x: 0 plain, 1 aircraft skin, 2 buildings, 3 glowing, 4 writing, 5 tail picture, 6 airliner body, 7 trees,
+# 8 pieces of a broken building (like 2, but the windows stay on the piece when it moves)
 THING_F = """#version 150
-""" + COMMON + HAZE + SHADOW + """
-uniform vec4 look, box, p3d_ColorScale; uniform vec3 belly;
-uniform sampler2D decalTex, noiseTex;
-in vec3 wp, lp, wn, ln; in vec4 col; out vec4 color;
+""" + COMMON + HAZE + SHADOW + HURT + TORN + """
+uniform vec4 look, box, p3d_ColorScale, wound0, wound1, wound2; uniform vec3 belly;
+uniform sampler2D decalTex;
+in vec3 wp, lp, wn, ln, bp; in vec4 col; out vec4 color;
 float seam(float x, float every, float w) {
     float f = abs(fract(x / every - .5) - .5) * every, px = fwidth(x);
     return (1.0 - smoothstep(w, w + px * 1.2, f)) * (1.0 - smoothstep(.02, .09, px));
 }
 float cell(vec2 p) { return fract(sin(dot(p, vec2(12.99, 78.23))) * 43758.5); }
+float cracks(vec2 p) {      // 0 on a crack, bigger away from it
+    p += (texture(noiseTex, p * .13).rg - .5) * 1.1;
+    vec2 i = floor(p), f = p - i; float a = 9.0, b = 9.0;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+        vec2 g = vec2(x, y), o = vec2(cell(i + g), cell(i + g + 57.3));
+        float d = length(g + o - f);
+        if (d < a) { b = a; a = d; } else b = min(b, d);
+    }
+    return b - a;
+}
+vec2 flat2(vec3 p, vec3 n) { n = abs(n); return n.z > .6 ? p.xy : n.x > n.y ? p.yz : p.xz; }
 void main() {
     int kind = int(look.x + .5);
-    float alpha = p3d_ColorScale.a;
+    float alpha = p3d_ColorScale.a, edge = 1e4;
+    if (frame.x > 0.0) { edge = torn(bp); if (edge < 0.0) discard; }
     if (kind == 3) { color = vec4(col.rgb * p3d_ColorScale.rgb, alpha); return; }
     vec3 n = normalize(wn), v = normalize(camPos - wp), m = normalize(ln);
     if (!gl_FrontFacing) n = -n;
@@ -135,11 +195,24 @@ void main() {
         base *= .93 + dirt * .13;
         gloss *= .92 + .1 * dirt;
     }
-    if (kind == 2) {
-        vec4 t = texture(noiseTex, wp.xy * .05 + wp.z * .03);
+    if (kind == 2 || kind == 8) {
+        vec3 op = kind == 8 ? lp : wp, on = kind == 8 ? (gl_FrontFacing ? m : -m) : n;
+        vec4 t = texture(noiseTex, op.xy * .05 + op.z * .03);
+        float broke = 0.0, line = 0.0;
+        if (kind == 8) {
+            for (int i = 0; i < 3; i++) {
+                vec4 w = i == 0 ? wound0 : i == 1 ? wound1 : wound2;
+                if (w.w > 0.0) broke = max(broke, smoothstep(1.0, .25, length(op - w.xyz) / w.w + (t.g - .5) * .5));
+            }
+            if (broke > 0.0) {
+                vec2 q = flat2(op, on);
+                line = max(1.0 - smoothstep(.0, .035 + .09 * broke, cracks(q * .21)), (1.0 - smoothstep(.0, .06 * broke, cracks(q * .63 + 9.0))) * step(.35, broke));
+            }
+            if (a < 252.0 && abs(on.z) < .5) base *= .45 + .75 * t.b;
+        }
         base *= .86 + .28 * t.r;
-        if (abs(n.z) < .3 && a > 252.0) {
-            float u = dot(wp.xy, vec2(-n.y, n.x)), z = wp.z - 14.0;
+        if (abs(on.z) < .3 && a > 252.0) {
+            float u = dot(op.xy, vec2(-on.y, on.x)), z = op.z - 14.0;
             vec2 g = vec2(u / 3.1, z / 3.5), f = fract(g), px = fwidth(g);
             vec2 q = smoothstep(vec2(.16, .22) - px, vec2(.16, .22) + px, f) * (1.0 - smoothstep(vec2(.84, .86) - px, vec2(.84, .86) + px, f));
             float win = q.x * q.y * step(0.0, z);
@@ -147,14 +220,17 @@ void main() {
             win = mix(.42, win, near);
             float room = cell(floor(g));
             vec3 glass = vec3(.035, .05, .07) + (room > .86 ? vec3(.16, .13, .08) : vec3(0.0)) + .05 * room;
+            if (room < broke * .9) { glass *= .25; }          // broken windows are black holes
             base = mix(base, glass, win);
-            glow = vec3(1.0, .70, .36) * night * win * mix(.13, step(.52, room) * (.4 + room), near);
+            glow = vec3(1.0, .70, .36) * night * win * mix(.13, step(.52, room) * (.4 + room), near) * (1.0 - broke);
             gloss = mix(gloss, .95, win);
             ao = .72 + .28 * smoothstep(0.0, 12.0, z);
         } else if (n.z < .92 && n.z > .2) {
-            float row = fract(wp.z * 3.2);
+            float row = fract(op.z * 3.2);
             base *= .82 + .25 * smoothstep(.0, .5, row);
         }
+        base *= (1.0 - .93 * line) * (1.0 - .55 * broke * (.4 + t.r));
+        gloss *= 1.0 - broke * .7;
     }
     if (kind == 7) {
         float t = texture(noiseTex, wp.xy * .23 + wp.z * .17).g;
@@ -162,6 +238,22 @@ void main() {
         n = normalize(n + (vec3(t, texture(noiseTex, wp.yz * .31).b, texture(noiseTex, wp.xz * .27).r) - .5) * 1.5);
         ao = .55 + .45 * n.z; gloss = 0.0;
         base += base * vec3(.5, .55, .1) * pow(max(dot(-v, SUN), 0.0), 3.0);
+    }
+    if (frame.x > 0.0) {
+        float far = abs(bp.x) / frame.y - .55;
+        float c = max(frame.w, max(harm.x * smoothstep(frame.x * .30, frame.x * .75, bp.y), harm.w * smoothstep(-frame.x * .35, -frame.x * .7, bp.y)));
+        c = max(c, (bp.x < 0.0 ? harm.y : harm.z) * exp(-far * far * 22.0));
+        float s = 1.5 / clamp(frame.z, .8, 2.6);
+        if (c > .02) {
+            vec2 q = flat2(bp, m) * s;
+            float grime = texture(noiseTex, bp.yz * .16 + bp.x * .11).r;
+            float line = max(1.0 - smoothstep(.0, .02 + .10 * c, cracks(q)), (1.0 - smoothstep(.0, .09 * c, cracks(q * 2.6 + 4.0))) * step(.45, c));
+            base *= (1.0 - .95 * line * min(1.0, c * 3.0)) * (1.0 - c * .7 * smoothstep(.35, .7, grime));
+            gloss *= 1.0 - .6 * c;
+        }
+        float burnt = exp(-edge * 2.2);         // torn metal at the broken edge
+        base = mix(base, vec3(.045, .042, .04) * (.5 + 1.5 * texture(noiseTex, bp.xz * .8 + bp.y).b), burnt);
+        if (!gl_FrontFacing) { base = vec3(.05, .052, .055); gloss = .2; metal = 0.0; }
     }
     float sun = shade(wp, normalize(wn));
     if (look.z > .5 && a > 225.0 && a < 252.0) glow += vec3(1.0, .74, .42) * .8 * night;     // cabin lights

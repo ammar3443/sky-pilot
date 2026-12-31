@@ -72,4 +72,18 @@ for i in range(int(RATE * .5)):
     t = i / RATE
     squeal.append((math.sin(6.283 * (1150 - 500 * t) * t + 2 * math.sin(90 * t)) * .35 + rnd.uniform(-1, 1) * .3) * math.exp(-7 * t) * min(1, i / 200))
 save("tyres.wav", squeal)
+deep, wall = 0.0, []
+hits = [(rnd.uniform(0, 4.6), rnd.uniform(.3, 1)) for _ in range(46)]
+for i in range(int(RATE * 6)):         # a building that comes down
+    t = i / RATE
+    deep += (rnd.uniform(-1, 1) - deep) * .045
+    near = sum(a * math.exp(-26 * (t - h)) for h, a in hits if 0 <= t - h < .25)
+    wall.append((deep * 3.4 * min(1, .4 + t) + rnd.uniform(-1, 1) * .28 * near) * min(1, (6 - t) / 2.2))
+save("collapse.wav", wall)
+save("crumble.wav", [s * math.exp(-1.4 * i / RATE) for i, s in enumerate(wall[:int(RATE * 1.8)])])
+bend = []
+for i in range(int(RATE * .9)):        # metal that bends and tears
+    t = i / RATE
+    bend.append((sum(math.sin(6.283 * f * (1 - .12 * t) * t + 3 * math.sin(31 * t)) for f in (212, 347, 581, 913)) * .16 + rnd.uniform(-1, 1) * .5 * math.exp(-14 * t)) * math.exp(-4.2 * t))
+save("crunch.wav", bend)
 print("sounds written")
