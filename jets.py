@@ -737,14 +737,17 @@ class Galaxy(Plane):
             m.quad(*ring, dark, out)
             m.tri((0, cut - 13, 0), ring[2], ring[3], dark, (0, cut - 20, 0))
         m.box(0, cut - 6.5, -1.55, 3.9, 13, .1, floor)
+        t = Mesh()
         tank = hexcol("6b6d42", MATT)
-        m.box(0, cut - 5.2, -.75, 2.5, 5.2, .7, tank)
-        m.box(0, cut - 5.5, -.15, 1.7, 2.4, .6, tank)
-        m.tube([(-1.2, .11), (2.7, .09), (2.75, .02)], tank, at=(0, cut - 3.6, -.1), sides=10)
+        t.box(0, cut - 5.2, -.75, 2.5, 5.2, .7, tank)
+        t.box(0, cut - 5.5, -.15, 1.7, 2.4, .6, tank)
+        t.tube([(-1.2, .11), (2.7, .09), (2.75, .02)], tank, at=(0, cut - 3.6, -.1), sides=10)
         for s in (-1, 1):
-            m.box(s * 1.3, cut - 5.2, -1.12, .5, 5.6, .75, hexcol("25262a", MATT))
+            t.box(s * 1.3, cut - 5.2, -1.12, .5, 5.6, .75, hexcol("25262a", MATT))
             for k in range(5):
-                m.tube([(-.28, .30), (.28, .30)], IRON, axis="x", at=(s * 1.3, cut - 7.2 + k, -1.2), sides=12, smooth=False)
+                t.tube([(-.28, .30), (.28, .30)], IRON, axis="x", at=(s * 1.3, cut - 7.2 + k, -1.2), sides=12, smooth=False)
+        self.hold = self.paint.attachNewNode("hold")
+        t.node(self.hold)
         for s in (-1, 1):
             self.wing(p, s, (0, 5.4, 9.0, 2.35), (7.2, 1.6, 6.2, 1.95), (1.05, .72))
             self.wing(p, s, (7.2, 1.6, 6.2, 1.95), (21, -6.4, 2.6, 1.0), (.72, .26))

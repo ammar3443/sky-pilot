@@ -59,7 +59,9 @@ class Ruin:
         for k in range(3):
             self.root.setShaderInput("wound%d" % k, Vec4(0))
         W, L, H = b.w * 2, b.l * 2, b.top - b.z
+        self.windows = False
         tris, self.saved = self._take()
+        self.root.setShaderInput("look", (8, 0, 0, 0 if self.windows else 1))
         house = b.name in ("a house", "the church")
         size = 3.4 if house else 11 if H > 26 or b.name in BIG else 7
         self.n = tuple(int(max(lo, min(hi, round(s / q)))) for s, q, lo, hi in ((W, size, 2, 4), (L, size, 2, 24 if b.name in BIG else 5), (H, size * .85, 2, 17)))
@@ -90,6 +92,10 @@ class Ruin:
         self.still, self.dirty = None, True
         self.falling = []           # [node, middle, place, speed, turning, spin, half height, when it lets go, landed]
         self.pile = 0
+        if b.name == "a hangar":         # it had a floor
+            m = Mesh()
+            m.box(b.x, b.y, b.z + .05, b.w * 2 - 1, b.l * 1.94, .06, hexcol("83878a", MATT))
+            m.node(self.root, "floor")
         self.lean = None
         self._solids()
 
@@ -112,6 +118,7 @@ class Ruin:
             inside = (np.abs(v[:, :, 0] - b.x) < b.w + pad).all(1) & (np.abs(v[:, :, 1] - b.y) < b.l + pad).all(1) & (mid[:, 2] < b.top + 60)
             if not inside.any():
                 continue
+            self.windows |= np_.getShaderInput("look").getVector()[0] == 2
             rows = np.repeat(inside, 3)
             got.append((v[inside].copy(), a["n"].reshape(-1, 3, 3)[inside].copy(), a["c"].reshape(-1, 3, 4)[inside].copy()))
             saved.append((np_, np.nonzero(rows)[0], a["p"][rows].copy()))
@@ -213,6 +220,8 @@ class Ruin:
         near = min(math.sqrt(4 * b.w * b.l), 44)
         strong = max(.02, H / 60 * near / 30)
         blow = min(1.4, 1.12 * (energy / strong) ** .4)
+        if b.name == "a hangar":          # only the part that was hit comes down; the second big hit takes the rest
+            blow = (.5 if energy > .05 else min(blow, .4)) if self.hurt < .42 else blow + .4
         self.hurt += blow
         spot = np.array(spot, float)
         spot = np.clip(spot, self.low + .3, self.low + self.size * self.n - .3)
@@ -234,7 +243,8 @@ class Ruin:
         if self.hurt > .85:                 # it all comes down
             self.plan.append((self.t + 1.7, "fall", spot, reach, level, side))
         elif self.hurt > .42:               # the part above the hole comes down
-            self.plan.append((self.t + 1.6, "corner", spot, max(r * 1.7, float(self.size.max()) * 1.3)))
+            tin = b.name == "a hangar"
+            self.plan.append((self.t + 1.6, "corner", spot, max(r * 1.7, float(self.size.max()) * (1.9 if tin else 1.3))))
         self.dirty = True
         self._dust(spot, r * .7, 10)
         self.g.play("collapse" if self.hurt > .42 else "crumble", 1 if self.hurt > .42 else .7)
@@ -264,7 +274,7 @@ class Ruin:
                 if k == 0 or self.stand[i, j, k - 1]:
                     continue
                 held = sum(self.stand[i + a, j + c, k] and self.stand[i + a, j + c, k - 1] for a, c in ((1, 0), (-1, 0), (0, 1), (0, -1)) if 0 <= i + a < nx and 0 <= j + c < ny)
-                if held < 2 or random.random() < .35 * min(1, self.hurt):
+                if held < (1 if self.b.name == "a hangar" and self.hurt < .85 else 2) or self.b.name != "a hangar" and random.random() < .35 * min(1, self.hurt):
                     lost.append((i, j, k))
             for q in lost:
                 self._let_go(q, random.uniform(0, .25), (random.gauss(0, 1), random.gauss(0, 1), -1))
@@ -272,6 +282,8 @@ class Ruin:
                 self.plan.append((self.t + .35, "loose", spot, job[3]))
         elif what == "corner":
             level = max(0, int((spot[2] - self.low[2]) / self.size[2]))
+            if self.b.name == "a hangar":
+                level = min(level, 1)
             for (i, j), d in near.items():
                 if d < job[3]:
                     out = self.middle(i, j, 0)[:2] - np.array((self.b.x, self.b.y))

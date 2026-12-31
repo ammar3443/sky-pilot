@@ -130,6 +130,7 @@ class Wreck:
         self.g, self.wet, self.t, self.smoke = game, wet, 0.0, 0.0
         self.root = game.render.attachNewNode("wreck")
         self.pieces, self.fires, self.balls, self.lit, self.spread, self.pools = [], [], [], {}, 0.0, 0
+        self.quenched, self.most = 0.0, MOST_FIRES       # how far the fire fighters are; how many fires at once
 
     def _card(self, mode):
         cm = CardMaker("fire")
@@ -146,15 +147,25 @@ class Wreck:
 
     def _fire(self, piece, size, spot=None):
         """Flames on a piece (at a spot measured on that piece), or on the ground when piece is None."""
-        flames = []
-        for k in range(4 if spot is None else 2):
+        flames, many = [], 3 if spot is None else 2
+        lot = piece.getPythonTag("spots") if piece is not None else None
+        if lot is not None:                 # every flame gets its own place on the skin, and stays there
+            if spot is None:
+                spot = lot[random.randrange(len(lot))]
+            far = np.linalg.norm(lot - np.array(spot, float), axis=1)
+            near = lot[np.argsort(far)[:max(many, int((far < size * .8).sum()))]]
+            spots = [Point3(*[float(v) for v in near[k]]) for k in random.sample(range(len(near)), min(many, len(near)))]
+        else:
+            spots = [Point3(*(spot or (0, 0, 0))) + Vec3(random.gauss(0, .5), random.gauss(0, .5), 0) * size for _ in range(many)]
+        for at in spots:
             c = self._card(0)
             seed = random.random() * 9
             c.setShaderInput("look", (0, 0, seed, 0))
-            flames.append((c, Vec3(random.gauss(0, .5), random.gauss(0, .5), 0) * size, size * random.uniform(.6, 1.1), seed))
-        self.fires.append((piece, size, flames, Point3(spot or (0, 0, 0)), self.t))
+            flames.append((c, at, size * random.uniform(.6, 1.1), seed))
+        spot = tuple(float(v) for v in spot) if spot is not None else (0, 0, 0)
+        self.fires.append((piece, size, flames, Point3(*spot), self.t))
         if piece is not None and piece not in self.lit:
-            self.lit[piece] = (Vec3(*(spot or (0, 0, 0))), self.t)
+            self.lit[piece] = (Vec3(*spot), self.t)
 
     def _place(self, piece, spot):
         return self.root.getRelativePoint(piece, spot) if piece is not None else Vec3(spot)
@@ -162,14 +173,14 @@ class Wreck:
     def _spread(self, dt):
         """The fire jumps along the pieces, to other pieces close by, and over the ground where fuel ran out."""
         self.spread -= dt
-        if self.spread > 0 or not self.fires or self.t > 40 or len(self.fires) >= MOST_FIRES:
+        if self.spread > 0 or not self.fires or self.t > 40 or self.quenched > .1 or len(self.fires) >= self.most:
             return
         self.spread = .16 if self.t < 5 else .4
         g, world = self.g, self.g.world
         piece, _, _, spot, _ = random.choice(self.fires)
         at = self._place(piece, spot)
         ground = world.ground(at.x, at.y)
-        if self.pools < MOST_FIRES // 3 and at.z < ground + 4 and ground > .3 and random.random() < .45:
+        if self.pools < self.most // 3 and at.z < ground + 4 and ground > .3 and random.random() < .45:
             a, d = random.uniform(0, math.tau), self.size * random.uniform(.3, .8)
             x, y = at.x + math.cos(a) * d, at.y + math.sin(a) * d
             if world.ground(x, y) > .3:
@@ -234,7 +245,7 @@ class Wreck:
             np_.setShaderInput("bodyMat", g.render.getMat(np_))
             if np_ in self.lit:                     # paint burns away; rust, soot and bare metal are left
                 spot, since = self.lit[np_]
-                np_.setShaderInput("burn", Vec4(spot, .3 + (self.t - since) * (1.2 + size * .13)))
+                np_.setShaderInput("burn", Vec4(spot, min(getattr(self, "char", 99), .3 + (self.t - since) * (1.2 + size * .13))))
         if not self.wet:
             self._spread(dt)
         for b in list(self.balls):
@@ -251,22 +262,22 @@ class Wreck:
             c.setPos(c.getPos() + v * dt * (1 - k * .5))
             c.setScale(size * (.55 + 1.5 * k ** .5))
             c.setShaderInput("look", (1, k, seed, 0))
-        grow, dying = min(1, self.t / .7), max(.4, 1 - max(0, self.t - 14) * .03)
+        grow, dying = min(1, self.t / .7), max(.4, 1 - max(0, self.t - 14) * .03) * (1 - self.quenched)
         self.smoke -= dt
         spot, fires = Vec3(0), 0
-        busy = {id(q) for q in random.sample(self.fires, min(4, len(self.fires)))}      # not all of them smoke at once
+        busy = {id(q) for q in random.sample(self.fires, min(3, len(self.fires)))}      # not all of them smoke at once
         for one in self.fires:
             piece, size, flames, spot_, since = one
             p = self._place(piece, spot_)
             young = min(1, (self.t - since) / .8)
-            if world.ground(p.x, p.y) < 0 and p.z < 1:
+            if world.ground(p.x, p.y) < 0 and p.z < 1 or self.quenched > .97:
                 for c, *_ in flames:
                     c.hide()
                 continue
             fires += 1
             spot += p
-            for c, off, s, seed in flames:
-                c.setPos(p + off - Vec3(0, 0, .3))
+            for c, at, s, seed in flames:
+                c.setPos(self._place(piece, at) - Vec3(0, 0, .15 * s))
                 c.show()
                 c.setScale(max(.02, s * grow * young * dying) * (.92 + .12 * math.sin(g.t * 9 + seed)))
             if self.smoke <= 0 and id(one) in busy:
@@ -274,7 +285,7 @@ class Wreck:
                 g.puff(Vec3(2.2 + random.gauss(0, .7), random.gauss(0, .7), 7 + size), size * random.uniform(.9, 1.5), (shade, shade, shade, .62), random.uniform(3.2, 5.2), -.8,
                        at=p + Vec3(random.gauss(0, .3) * size, random.gauss(0, .3) * size, size * 1.1))
         if self.smoke <= 0:
-            self.smoke = .13
+            self.smoke = .15 + .5 * self.quenched
         flash = max(0, 1.3 - self.t) * 3
         self.middle = sum((q[0].getPos() for q in self.pieces), Vec3(0)) / max(1, len(self.pieces))
         self.light = Vec4(*(spot / fires + Vec3(0, 0, 4)), (1.0 + flash) * (.35 + .65 * float(g.now["night"])) * (.85 + .15 * math.sin(g.t * 23) * math.sin(g.t * 13))) if fires else Vec4(0, 0, 0, 0)

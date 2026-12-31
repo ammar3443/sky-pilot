@@ -70,9 +70,10 @@ class Broken(Loose):
         self._start(g, False)
         self.where = self.middle = Vec3(spot)
         self.size, self.zone, self.landed = 1.5 + plane.length * .05, zone, False
+        self.char = 2 + plane.length * .16              # only the part round the break burns black
         root = plane.root
         self.air = root.getZ(g.render) - g.world.ground(root.getX(g.render), root.getY(g.render)) > plane.wheel + 3
-        plane.deep = True
+        self.most = 14 if self.air else 7
         plane.set_harm(zone, 2)
         r = getattr(plane, "R", plane.length * .05)
         for _, mid, np_, rest, size in split(plane, zone):
@@ -88,13 +89,13 @@ class Broken(Loose):
         body.show()
         body.setPosHprScale(root.getPos(g.render), root.getHpr(g.render), root.getScale(g.render))
         roll = {"left": -1, "right": 1}.get(zone, random.choice((-.4, .4)))        # it rolls to the side where the wing is gone
-        spin = Vec3(random.uniform(-14, 14), -26 if zone != "tail" else 18, roll * 70) if self.air else Vec3(random.uniform(-16, 16), 0, 0)
-        self.pieces.append([body, v * .92 + push * (.08 if self.air else .16), spin, r * .9 if self.air else plane.wheel, plane.length, 0.0])
+        spin = Vec3(random.uniform(-14, 14), -26 if zone != "tail" else 18, roll * 70) if self.air else Vec3(random.uniform(-5, 5), 0, 0)
+        self.pieces.append([body, v * .92 + push * (.08 if self.air else .04), spin, r * .9 if self.air else plane.wheel, plane.length, 0.0])
         self.body = body
         n, w = plane.length / 2, plane.span
         spots = [(0, n * k, r * .6) for k in (-.8, -.6, -.4, -.2, 0, .2, .4, .6, .8)] + [(s * w * k, -plane.sweep * k, .3) for s in (-1, 1) for k in (.25, .45, .65, .85)]
         body.setPythonTag("spots", np.array([q for q in spots if not plane.gone(*q)]))
-        torn = {"nose": (0, n * .24, 0), "tail": (0, -n * .4, 0), "left": (-w * .3, 0, 0), "right": (w * .3, 0, 0)}[zone]
+        torn = {"nose": (0, plane.edges()[0] - .4, 0), "tail": (0, -n * .7, r), "left": (.4 - plane.edges()[1], -plane.sweep * .5, 0), "right": (plane.edges()[2] - .4, -plane.sweep * .5, 0)}[zone]
         self._fire(self.pieces[0][0], min(5, 1 + self.pieces[0][4] * .16))
         if len(self.pieces) > 1:
             self._fire(body, min(6, 1.2 + plane.length * .08), torn)
@@ -110,6 +111,36 @@ class Broken(Loose):
         if self.air and not self.landed and fall < -9 and p.z < max(0, g.world.ground(p.x, p.y)) + 6:
             self.landed = True
             g.arms.boom(Vec3(p), "the water" if g.world.ground(p.x, p.y) < 0 else "the ground", None, 9 + self.size, .4, Vec3(0))
+
+
+class Fallen(Loose):
+    """A plane that was shot down hits the ground: it breaks into its real parts, which tumble and burn."""
+    def __init__(self, g, plane, np, v):
+        p = np.getPos(g.render)
+        self._start(g, g.world.ground(p.x, p.y) < 0)
+        self.where = self.middle = Vec3(p)
+        self.size, self.most = 1.5 + plane.length * .10, 12
+        turn = np.getHpr(g.render)
+        go = Vec3(v.x, v.y, 0) * .42
+        away = plane.root.isHidden()        # an airliner hides while a copy of it falls, and hidden parts are not cut
+        plane.root.show()
+        parts = split(plane)
+        if away:
+            plane.root.hide()
+        for w, mid, piece, rest, size in parts:
+            piece.reparentTo(self.root)
+            piece.setPos(g.render.getRelativePoint(np, mid))
+            piece.setHpr(turn)
+            out = piece.getPos() - p
+            out.normalize()
+            spin = Vec3(random.gauss(0, 60), random.gauss(0, 70), random.gauss(0, 90)) * (6 / max(6, size))
+            self.pieces.append([piece, go * random.uniform(.5, 1.3) + out * random.uniform(3, 10) + Vec3(0, 0, random.uniform(5, 14)), spin, rest, size, 0.0])
+        if not self.wet:
+            for q in sorted(self.pieces, key=lambda q: -q[4])[:4]:
+                self._fire(q[0], min(self.size * 1.4, 1.2 + q[4] * .28))
+        while len(g.smashed) > 3:           # not too many wrecks at once
+            g.smashed.pop(0).remove()
+        g.smashed.append(self)
 
 
 def crash(g, hit, rolling):
@@ -138,9 +169,14 @@ def crash(g, hit, rolling):
     g.smashed.append(bits)
     t.struck()
     words = {"nose": "nose", "left": "wing", "right": "wing", "tail": "tail"}
-    if zone in ("left", "right") and force < 130 or force < 24:
+    if getattr(plane, "airline", None):
+        from rescue import bail_out         # (it needs this file itself)
+        bail_out(g, spot, 6, t.v * .6, 7 if bits.air else 15)
+    if g.plane.hurt[zone] < 2 and sum(v > 1 for v in g.plane.hurt.values()) < 2:       # only what was hit breaks; the plane flies on
         g.break_part(zone, 2, spot)
-        g.speed *= .82
+        g.speed *= .82 if not g.ground else .5
+        g.shake = 1.0
+        g.r += {"left": -16, "right": 16}.get(zone, 0) * (not g.ground)
         g.say("Your %s tore off its %s!%s" % (words[zone], words[his], "" if g.ground else "  Land carefully"), 4)
     else:
         g.crash("another plane", ground)

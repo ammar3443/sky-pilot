@@ -212,7 +212,7 @@ void main() {
         float w = fwidth(lp.z);
         base = mix(linear(belly), base, smoothstep(box.x - w, box.x + w, lp.z + max(0.0, lp.y - box.y) * box.z));
     }
-    if ((kind == 1 || kind >= 5) && kind != 7 && a > 252.0) {
+    if ((kind == 1 || kind == 5 || kind == 6) && a > 252.0) {
         float s = seam(lp.y, look.y, .008);
         if (abs(m.z) > .75) s = max(s, seam(lp.x, look.y * 1.3, .008));
         else if (abs(m.x) > .5) s = max(s, seam(lp.z + .37, look.y * .9, .008));
@@ -250,7 +250,7 @@ void main() {
             if (a < 252.0 && abs(on.z) < .5) base *= .45 + .75 * t.b;
         }
         base *= .86 + .28 * t.r;
-        if (abs(on.z) < .3 && a > 252.0) {
+        if (abs(on.z) < .3 && a > 252.0 && look.w < .5) {      // look.w: a building without windows
             float u = dot(op.xy, vec2(-on.y, on.x)), z = op.z - 14.0;
             float style = a > 254.5 ? 0.0 : floor(cell(floor(col.rg * 255.0 + .5)) * 4.0);     // four kinds of front
             vec2 g = vec2(u / 3.1, z / 3.5), lo = vec2(.16, .22), hi = vec2(.84, .86);

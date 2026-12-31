@@ -54,6 +54,10 @@ class Look:
         self.cap = rnd.random() < .10
         if kind == "vest":
             self.top, self.short, self.cap = hexcol("f0741c", MATT), False, True
+        if kind == "fireman":
+            self.top, self.low, self.short, self.coat, self.cap = hexcol("c9a83a", MATT), hexcol("3a3d33", MATT), False, True, True
+        if kind == "medic":
+            self.top, self.low, self.short, self.coat, self.cap = hexcol("d8382c", MATT), hexcol("24324a", MATT), False, False, False
         if kind == "army":
             self.top, self.low, self.short, self.coat, self.cap = hexcol("59613f", MATT), hexcol("4a5136", MATT), rnd.random() < .4, False, True
         if kind == "pilot":

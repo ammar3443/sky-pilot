@@ -246,6 +246,8 @@ class War(Raid):
     def shot_down(self, q):
         g = self.g
         self.chutes.append(Parachute(self, q.pos))
+        if q not in self.friends:
+            g.arms.targets.append(self.chutes[-1])
         if q in self.friends:
             self.back[q.number] = 35.0
             g.radio("lostwing", True)
@@ -319,6 +321,8 @@ class War(Raid):
             b.update(g.t)
         for q in list(self.chutes):
             if not q.update(dt):
+                if q in g.arms.targets:
+                    g.arms.targets.remove(q)
                 q.np.removeNode()
                 self.chutes.remove(q)
         if not self.on or g.state != "fly":

@@ -4,7 +4,7 @@ import random
 
 from panda3d.core import LineSegs, Point2, Point3, TextNode, Vec3
 
-from clash import husk
+from clash import Fallen, husk
 from fleet import HANGAR
 from shapes import MATT, Mesh, hexcol
 from weapons import Boom
@@ -44,6 +44,7 @@ class Enemy:
         """Shot down: it burns, spins and falls."""
         self.gone, self.falling, self.t = 1e9, True, 0.0
         self.raid.shot_down(self)
+        self.g.crashcam.follow(self)
 
     def struck(self):
         """Another plane flew into it. The pieces fly on by themselves."""
@@ -122,6 +123,11 @@ class Enemy:
                 self.raid.bullet(self.pos + fwd * 9, aim, not self.enemy)
                 g.puff(self.v, .6, (1, .6, .3, .9), .07, 0, True, at=self.pos + fwd * 9)
 
+    def wreck(self):
+        """Now it is on the ground, in pieces."""
+        self.wrecked = Fallen(self.g, self.shape, self.np, self.way() * self.speed)
+        self.np.hide()
+
     def fall(self, dt):
         g = self.g
         if self.done:
@@ -140,25 +146,53 @@ class Enemy:
         ground = g.world.ground(self.pos.x, self.pos.y)
         if self.pos.z < max(g.top_of(self.pos.x, self.pos.y), 0) or self.t > 14:
             self.done = True
+            self.wreck()
             what = g.world.hit(self.pos.x, self.pos.y, self.pos.z)
             thing = g.world.last[7] if what else None
             g.arms.boom(Vec3(self.pos), "building" if thing else "the water" if ground < 0 else "the ground", thing, self.bang, .4, self.way() * 30)
 
 
 class Parachute:
+    """A pilot who jumped out. When the parachute is shot it flies off, and a spare one opens."""
+    enemy, raft, still, own_words, tough, shape = True, False, True, True, 1, None
+
     def __init__(self, raid, pos):
-        self.g, self.pos, self.t = raid.g, Vec3(pos) + Vec3(0, 0, 4), random.uniform(0, 5)
-        self.left = 50.0
+        self.g, self.raid, self.pos, self.t = raid.g, raid, Vec3(pos) + Vec3(0, 0, 4), random.uniform(0, 5)
+        self.left, self.v, self.size, self.gone, self.popped = 50.0, Vec3(0), 5.5, 0.0, 0.0
         self.np = raid.chute.copyTo(self.g.render)
+        self.top = self.np.find("**/canopy")
         self.np.setPos(self.pos)
 
     def update(self, dt):
         self.t += dt
         self.left -= dt         # from very high up it is gone before it lands, far behind the player
-        self.pos += Vec3(math.sin(self.t * .3) * 2, 1.2, -5.5) * dt
+        self.v = Vec3(math.sin(self.t * .3) * 2, 1.2, -15 if self.popped else -5.5)
+        self.pos += self.v * dt
         self.np.setPos(self.pos)
-        self.np.setHpr(self.t * 14, math.sin(self.t * 1.3) * 9, math.cos(self.t * 1.1) * 9)
+        turn = 260 if self.popped else 14
+        self.np.setHpr(self.np.getH() + turn * dt, math.sin(self.t * 1.3) * 9, math.cos(self.t * 1.1) * 9)
+        self.reopen(dt)
         return self.left > 0 and self.pos.z > max(self.g.world.height(self.pos.x, self.pos.y), 0) + 3.4
+
+    def reopen(self, dt):
+        if self.popped:
+            self.popped -= dt
+            if self.popped <= 0:
+                self.popped, self.gone = 0.0, 0.0
+                self.top.show()
+                self.top.setScale(.82)
+                self.g.play("pop", .4)
+
+    def blow(self):
+        """Shot: scraps of cloth fly, the pilot falls a little, then the spare parachute opens."""
+        g = self.g
+        self.popped, self.gone = 1.1, 1e9
+        self.top.hide()
+        for _ in range(14):
+            g.chip(self.pos + Vec3(0, 0, 5), random.choice([hexcol("e8452c"), hexcol("f4f4f0")]), random.uniform(.3, .9), 8, 2.5)
+        g.play("pop", .8)
+        g.raid.chutes_hit += 1
+        g.say("You hit the parachute!  %d so far.  The spare one opens" % g.raid.chutes_hit, 2.2)
 
 
 def make_model(game, name, paint, stripe):
@@ -186,6 +220,7 @@ class Raid:
     def __init__(self, game):
         self.g = game
         self.on, self.wave, self.wait, self.score, self.hits, self.steps = False, 0, 0.0, 0, 0, 0
+        self.chutes_hit = 0
         self.enemies, self.bullets, self.chutes, self.started = [], [], [], False
         self.models = [make_model(game, name, paint, "ffc81e") for name, paint in zip(KINDS, ("Red", "Stealth black", "Red"))]
         m, red, white = Mesh(), hexcol("e8452c", MATT), hexcol("f4f4f0", MATT)
@@ -197,13 +232,15 @@ class Raid:
                        (math.cos(b) * r1, math.sin(b) * r1, z1), (math.cos(a) * r1, math.sin(a) * r1, z1), red if k % 4 < 2 else white, (0, 0, 2))
             if k % 2 == 0:
                 m.bar((math.cos(a) * 3.2, math.sin(a) * 3.2, 4.5), (0, 0, 0), .03, .03, white)
-        suit = hexcol("4a5238", MATT)
-        m.box(0, 0, -.5, .5, .35, .9, suit)
-        m.ball(0, 0, .15, .22, white, 8, 12)
+        suit, man = hexcol("4a5238", MATT), Mesh()
+        man.box(0, 0, -.5, .5, .35, .9, suit)
+        man.ball(0, 0, .15, .22, white, 8, 12)
         for s in (-1, 1):
-            m.bar((s * .15, 0, -.9), (s * .2, .15, -1.8), .2, .2, suit)
-            m.bar((s * .25, 0, -.2), (s * .5, 0, .6), .14, .14, suit)
-        self.chute = m.node(game.render)
+            man.bar((s * .15, 0, -.9), (s * .2, .15, -1.8), .2, .2, suit)
+            man.bar((s * .25, 0, -.2), (s * .5, 0, .6), .14, .14, suit)
+        self.chute = game.render.attachNewNode("chute")
+        man.node(self.chute, "man")
+        self.canopy = m.node(self.chute, "canopy")
         self.chute.setTwoSided(True)
         self.chute.detachNode()
         self.boxes, self.arrows = [self._mark(False) for _ in range(6)], [self._mark(True) for _ in range(6)]
@@ -322,11 +359,17 @@ class Raid:
     def shot_down(self, enemy):
         g = self.g
         self.score += 1
-        self.chutes.append(Parachute(self, enemy.pos))
+        self.drop(enemy.pos)
         g.radio("kill%d" % random.randint(1, 4))
         left = sum(not e.falling for e in self.enemies)
         g.say("You got one!  %s" % ("%d left" % left if left else "The sky is clear!"), 2.4)
         g.play("pop", .6)
+
+    def drop(self, pos):
+        """A pilot jumps out."""
+        q = Parachute(self, pos)
+        self.chutes.append(q)
+        self.g.arms.targets.append(q)
 
     # ---------- every frame ----------
 
@@ -334,6 +377,8 @@ class Raid:
         g = self.g
         for q in list(self.chutes):
             if not q.update(dt):
+                if q in g.arms.targets:
+                    g.arms.targets.remove(q)
                 q.np.removeNode()
                 self.chutes.remove(q)
         for e in list(self.enemies):

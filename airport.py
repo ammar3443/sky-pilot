@@ -15,7 +15,7 @@ from world import NO_SHADOW
 Z = GROUND
 WHITE, STEEL, DARK = hexcol("dfe3e6"), hexcol("9aa3ad", METAL), hexcol("2c3036")
 # gate: middle line, the kind of plane that stands there, where the middle of the plane is
-GATES = [(-230, B737, 126), (-140, A380, 118), (-50, B737, 122), (40, A320, 122)]
+GATES = [(-230, B737, 126), (-140, A380, 118), (-50, B787, 122), (40, A320, 126)]
 
 
 class Trip:
@@ -93,7 +93,7 @@ class Other:
             here = abs(g.pos.x - x) < 45 and low - 60 < g.pos.y < high + 60
             if here and g.ground or abs(g.pos.x - x) < 200 and low - 900 < g.pos.y < high + 200 and g.above < 130 and not g.ground:
                 return False
-        return not any(o is not self and o.lane is self.lane and (o.over or o.hold + 5 < o.s < o.off + 500 or o.final < o.s < o.down + 700)
+        return not any(o is not self and o.lane is self.lane and (o.over or o.hold + 5 < o.s < o.off + 500 or o.turn <= 0 and o.final < o.s < o.down + 700)      # who circles does not block it
                        for o in self.a.others)
 
     def blocked(self):
@@ -165,6 +165,7 @@ class Other:
         if self.turn > 0:
             a = math.tau - self.turn            # a circle to the right, starting towards the north
             x, y, h = x + 480 * (1 - math.cos(a)), y + 480 * math.sin(a), h - math.degrees(a)
+            up += (1 - math.cos(a)) * 22 * (self.a.others.index(self) if self in self.a.others else 0)     # each at its own height
         up += self.up
         if self.over:
             (y, up), x, h = self.over, self.lane["x"], self.trip.at(self.final)[4]
@@ -301,6 +302,7 @@ class Parking:
                 g.throttle = g.power = g.speed = 0.0
             if abs(left) > 2.5 or abs(off) > 6:
                 self.parked, self.leaving = False, True
+                g.radio("push", True)
             return
         if self.leaving:            # let the plane go: guide it again only after it has been away
             self.words.setText("")
@@ -328,6 +330,7 @@ class Parking:
         g.speed = g.throttle = g.power = 0
         self.words.setText("")
         g.play("chime", .8)
+        g.radio("gate", True)
         if hasattr(g.plane, "show_cabin"):
             old = a.gates[0]
             for np_ in [old.np, old.cab] + old.signs:
@@ -397,7 +400,7 @@ class Airport:
             self.walkers.append(Walker(self.root, [(n + 6, y - 8, Z), (n + 3, y - 14, Z), (px + 4, y - r - 6, Z), (n - 2, y - r - 8, Z)], 90 + k, True))
             self.walkers.append(Walker(self.root, [(n + 7, y - 2, Z), (n + 7, y - 5, Z)], 95 + k, True, .5))
         for k in range(8):                              # a group on a walk to the small plane
-            self.walkers.append(Walker(self.root, [(170, 180, Z), (130, 215, Z), (112, 280, Z), (130, 235, Z)], 200 + k, bag=k % 2 == 1))
+            self.walkers.append(Walker(self.root, [(170, 180, Z), (135, 190, Z), (112, 235, Z), (135, 215, Z)], 200 + k, bag=k % 2 == 1))
         self.trains = [self._train([(161, -430), (161, 95), (167, 100), (167, -435)], c, k * 480) for k, c in enumerate(("2f6fb0", "e0a526"))]
 
         fly = lambda top: [(0, 550, 55, 62), (0, 1150, 130, 66), (180, 1650, 190, 68), (560, 1780, 215, 68), (820, 1400, 225, 68),    # noqa: E731
@@ -412,10 +415,10 @@ class Airport:
                                        (69, 546, 0, 7), (72, 510, 0, 10), (72, y + 60, 0, 9), (73, y + 16, 0, 5), (82, y + 3, 0, 4), (96, y, 0, 4), (px, y, 0, 3)]])
         lane = {"x": 0, "hold": (72, -600), "off": 60, "final": -2000, "down": -560, "ends": (-750, 750)}
         self.others = []
-        for (y, kind, px), paint, begin in zip(GATES[2:], (0, 5), (75, 12)):
+        for (y, kind, px), paint, begin in zip(GATES[1:], ("Emirates", "Air Canada", "Delta"), (14, 80, 150)):
             names = kind.paint_names()
             trip = main_trip(y, px)
-            self.others.append(Other(self, kind, names.index(("Southwest", "Delta")[begin == 12]), trip, 0.0, lane, begin))
+            self.others.append(Other(self, kind, names.index(paint), trip, 0.0, lane, begin))
         x = -1300
         base = Trip([[(-1222, -1400, 0, 2), (-1232, -1400, 0, 2), (-1238, -1392, 0, 2), (-1240, -1380, 0, 1.5)],
                      [(-1240, -1380, 0, 6), (-1240, -1500, 0, 9), (-1246, -1545, 0, 6), (-1262, -1560, 0, 6), (-1284, -1560, 0, 6), (-1297, -1550, 0, 6),
@@ -471,7 +474,7 @@ class Airport:
         if abs(eye.x - 130) > 900 or abs(eye.y) > 1300:
             return
         for k, gate in enumerate(self.gates):
-            o = self.others[k - 2] if k >= 2 else None
+            o = self.others[k - 1] if k >= 1 else None
             gate.update(dt, self.parking.parked and hasattr(g.plane, "show_cabin") if k == 0 else not o or (g.others and o.s < .5 and o.wait > 8))
         out = self.parking.parked and self.gates[0].shift < .05 and hasattr(g.plane, "show_cabin")
         for w in self.riders:

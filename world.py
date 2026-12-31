@@ -8,9 +8,11 @@ from panda3d.core import (BitMask32, BoundingSphere, CullBinManager, LODNode, Po
                           TransparencyAttrib)
 
 import shaders
-from layout import (CELL, CELLS, CITY, CITY_BLOCK, CITY_STREET, GROUND, HALF, ROADS, RUNWAYS, SIZE, TOWN_BLOCK,
+from layout import (CELL, CELLS, CITY, CITY_BLOCK, CITY_STREET, GROUND, HALF, HANGARS, PORTS, ROADS, SIZE, TOWN_BLOCK,
                     TOWN_STREET, TOWNS)
+from layout import ALL_RUNWAYS as RUNWAYS
 import bases
+import ports
 from ruin import Building, Ruin
 from shapes import GLASSY, MATT, METAL, Mesh, from_arrays, hexcol
 
@@ -18,6 +20,8 @@ NO_SHADOW = BitMask32.bit(5)        # things hidden from the shadow camera
 # paved areas besides the runways: centre x, centre y, half width, half length
 APRONS = [(105, -150, 46, 330), (41, -690, 19, 10), (75, -590, 16, 112), (41, -20, 19, 10), (41, 560, 19, 10), (105, 370, 46, 200),
           bases.STRIP, (-1218, -1400, 42, 230), (-1270, -1560, 11, 10), (-1270, -1240, 11, 10)]
+for _, x_, y_ in PORTS:
+    APRONS += [(x_ + 85, y_ + 40, 38, 120), (x_ + 33, y_ - 50, 14, 10), (x_ + 33, y_ + 130, 14, 10)]
 
 
 class World:
@@ -27,6 +31,7 @@ class World:
         self.texture = texture
         self.h = np.load(texture.path("height.npy"))
         tops = bases.level(self.h)
+        ports.level(self.h)
         self.pads = [(x, y, bases.WIDE, bases.WIDE, z) for (_, x, y), z in zip(bases.ENEMY, tops)]
         self.mended = 0
         self.floors = [(*q, GROUND + .06) for q in APRONS] + [(*q, GROUND + .10) for q in RUNWAYS] + [(*q[:4], q[4] + .06) for q in self.pads]
@@ -166,7 +171,7 @@ class World:
             np_.setDepthOffset(1)
             np_.setShaderInput("look", (1, 0, 0, 0))
             np_.setShaderInput("box", (cx - w, cy - l, cx + w, cy + l))
-            np_.setShaderInput("decalTex", self.texture("runway%d.jpg" % (k + 1), aniso=16))
+            np_.setShaderInput("decalTex", self.texture("runway%d.jpg" % min(2, k + 1), aniso=16))
 
         lamp = Mesh()
         for cx, cy, w, l in RUNWAYS:
@@ -210,6 +215,8 @@ class World:
                           hexcol("6f7a84" if k % 2 else "7b8690"))
             self.building(x, y, z, z + high, l, w, "a hangar", (l + .4, w))
         for y in (240, 320, 400, 480):
+            if (176, y) in HANGARS:
+                continue
             hangar(176, y, 30, 24, 21, hexcol("8fa3b3" if y % 160 else "a9b4bc"))
         for y in (-1590, -1520, -1450, -1380, -1310, -1240):
             hangar(-1148, y, 21, 20, 13, hexcol("6d7355"))
@@ -230,6 +237,7 @@ class World:
                 for sy in (-1.4, 2.2):
                     plain.box(x + sx, y + sy, z + .4, .3, .8, .8, hexcol("151515", MATT))
             self.solid(x, y + .5, z, z + 2.4, 1.2, 3, "a truck")
+        ports.build(self, plain, m)
         self.blocks += [m.node(self.root, "terminal"), plain.node(self.root, "airport")]
         self.blocks[0].setShaderInput("look", (2, 0, 0, 0))
 
@@ -327,7 +335,7 @@ class World:
 
     def _trees(self):
         trees = np.load(self.texture.path("trees.npy"))
-        trees = trees[[not bases.clear(x, y) for x, y in trees[:, :2]]]
+        trees = trees[[not bases.clear(x, y) and not ports.clear(x, y) for x, y in trees[:, :2]]]
         rnd = random.Random(3)
 
         def shape(build):

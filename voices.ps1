@@ -7,7 +7,7 @@ $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
 function Wait-Op($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $t.Wait(); $t.Result }
 $s = New-Object Windows.Media.SpeechSynthesis.SpeechSynthesizer
 $voices = [Windows.Media.SpeechSynthesis.SpeechSynthesizer]::AllVoices
-# name = who | how fast | words.   C: Command (deep), P: pilot, W: the plane's own warnings
+# name = who | how fast | words.   C: Command (deep), P: pilot, T: the control tower, W: the plane's own warnings
 $lines = [ordered]@{
   pullup = 'W|1.25|Terrain! Pull up! Pull up!'; stall = 'W|1.25|Stall! Stall! Nose down!'; gear = 'W|1.2|Check gear! Check gear!'; bank = 'W|1.2|Bank angle! Level out!'
   sink = 'W|1.2|Sink rate! Ease up!'; overspeed = 'W|1.2|Overspeed! Throttle back!'; traffic = 'W|1.2|Traffic! Traffic! Break off!'
@@ -25,10 +25,21 @@ $lines = [ordered]@{
   lose = 'C|1.0|All units, fall back. Our base is gone. We will fight another day.'
   wing = 'P|1.2|Viper flight, on your wing, sir. Lead the way!'; lostwing = 'P|1.25|Viper is hit! He has ejected. Good chute, good chute!'
   flak = 'P|1.25|Triple A! Ground fire! Break, break!'; civil = 'C|1.25|Cease fire! Cease fire! That was a civilian aircraft! All passengers are safe.'
-  clear = 'C|1.1|Skies are clear. All bandits down. Fine work, Sky Pilot One.'; repair = 'C|1.15|Ground crew has you fixed up. You are good to go, pilot.' }
+  clear = 'C|1.1|Skies are clear. All bandits down. Fine work, Sky Pilot One.'; repair = 'C|1.15|Ground crew has you fixed up. You are good to go, pilot.'
+  airborne = 'T|1.12|Sky Pilot One, Tower. Good takeoff. Climb and turn as you like. Have a nice flight!'
+  approach = 'T|1.12|Sky Pilot One, Tower. I have you on radar. The runway is clear. Continue your approach.'
+  final = 'T|1.12|Sky Pilot One, wind is calm. You are cleared to land.'
+  welcome = 'T|1.12|Sky Pilot One, nice landing! Welcome home. Taxi to gate one.'
+  landed = 'T|1.12|Sky Pilot One, welcome! Nice landing. Take any free parking spot.'
+  broken = 'T|1.2|Sky Pilot One, Tower. I see damage on your plane! All runways are free for you. Land when you are ready.'
+  help = 'T|1.25|Emergency! Emergency! Fire trucks and ambulances, go, go, go!'
+  boat = 'T|1.2|Plane on the water! Rescue team, go get them! Hold on, Sky Pilot One. Help is on the way.'
+  fixed = 'T|1.12|Sky Pilot One, repairs are complete. Your plane is as good as new.'
+  gate = 'T|1.12|Sky Pilot One, Ground. Parking complete. Your passengers may leave the plane.'
+  push = 'T|1.12|Sky Pilot One, Ground. You may leave the gate. Taxi to the runway.' }
 foreach ($k in $lines.Keys) {
   $who, $rate, $words = $lines[$k].Split('|')
-  $want = if ($who -eq 'P') { 'Richard' } else { 'Mark' }
+  $want = if ($who -eq 'P') { 'Richard' } elseif ($who -eq 'T') { 'David' } else { 'Mark' }
   $v = $voices | Where-Object { $_.DisplayName -like "*$want*" } | Select-Object -First 1
   if (-not $v) { $v = $voices | Where-Object { $_.Gender -eq 'Male' } | Select-Object -First 1 }
   $s.Voice = $v

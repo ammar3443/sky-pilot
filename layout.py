@@ -22,4 +22,9 @@ ROADS = [
     [(500, 1750), (1000, 1650), (1500, 1100), (1650, 550)],
     [(1450, -950), (900, -1500), (300, -1750), (100, -1300)],
 ]
-FLOODS = [(152, y) for y in (-420, -275, -185, -95, -5, 110, 260, 430)] + [(-1180, y) for y in (-1560, -1400, -1240)]     # light poles
+FLOODS = [(152, y) for y in (-420, -275, -185, -95, -5, 110, 260, 440)] + [(-1180, y) for y in (-1560, -1400, -1240)]     # light poles
+HANGARS = [(176, 320), (176, 400)]     # these two can be opened: planes are stored and repaired there
+# more airports: name, middle of the runway
+PORTS = [("Coral Island", 2450, -2300), ("West Beach", -3000, -200)]
+ALL_RUNWAYS = RUNWAYS + [(x, y, 20, 450) for _, x, y in PORTS]
+STARTS = [("Sky Island", 0, -690), ("Army base", -1300, -1940)] + [(n, x, y - 400) for n, x, y in PORTS]

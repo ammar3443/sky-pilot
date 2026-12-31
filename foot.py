@@ -29,7 +29,15 @@ class Foot:
         if g.state != "fly" or g.crashed:
             return
         if self.mode == "outside":
-            if self.near():
+            if g.afloat:
+                if g.rescue.riding > 0:
+                    pass
+                elif g.rescue.ready():
+                    g.rescue.ride()
+                    g.say("Hold on!  They bring you back to the airport", 3)
+                else:
+                    g.say("Help is on the way.  Wave to them!", 2.5)
+            elif self.near():
                 self.sit()
                 g.say("Welcome back, pilot!", 2)
             else:
@@ -67,10 +75,12 @@ class Foot:
         p = g.plane
         at = g.render.getRelativePoint(p.root, Point3(-(getattr(p, "R", 1.0) + 3.2), p.length * .30, 0))
         self.pos = Vec3(at.x, at.y, g.world.height(at.x, at.y))
+        if g.afloat and g.rescue.rafts:
+            self.pos = g.rescue.rafts[0].getPos()
         self.h = g.h + 90
         self.body.root.show()
         g.play("click", .8)
-        g.say("You got out of the plane!", 2.5)
+        g.say("You climbed into the life raft!" if g.afloat else "You got out of the plane!", 2.5)
 
     def sit(self, cockpit=False):
         """Back in the pilot's seat."""
@@ -144,6 +154,16 @@ class Foot:
 
     def walk_outside(self, way, moving, run, dt):
         g, w = self.g, self.g.world
+        if g.afloat:                        # in the raft, or on the way home
+            self.pos = g.rescue.seat() if g.rescue.riding > 0 else g.rescue.rafts[0].getPos()
+            self.body.root.setPos(self.pos)
+            self.body.root.setH(self.h)
+            self.body.step(0, 0)
+            if g.rescue.riding <= 0:
+                self.body.arms[1].setP(160)
+                self.body.arms[1].setR(20 * math.sin(g.t * 7))
+            self.tip.setText("" if g.rescue.riding > 0 else "U: go with the rescue team" if g.rescue.ready() else "The rescue team is coming!     Drag the mouse: look around")
+            return
         fast = 6.5 if run else 2.4
         self.much += ((1.6 if run else 1.0) * moving - self.much) * min(1, dt * 8)
         if moving:
@@ -176,7 +196,7 @@ class Foot:
         if cam.getParent() != g.render:
             cam.reparentTo(g.render)
         a, tip = math.radians(self.h), g.look_p
-        far, up = 4.6, 2.0 - tip * .05
+        far, up = 12 if g.rescue.riding > 0 else 6.5 if g.afloat else 4.6, (4.0 if g.rescue.riding > 0 else 2.0) - tip * .05
         for _ in range(6):                  # not through a wall
             spot = self.pos + Vec3(math.sin(a) * far, -math.cos(a) * far, max(.5, up))
             if not g.world.hit(spot.x, spot.y, spot.z):

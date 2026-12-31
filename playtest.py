@@ -1,6 +1,6 @@
 """Plays the game by itself, without a window or sound.
    python playtest.py planes 0,1,2 (or 2/8: the second of eight parts; also pieces and weapons)
-   python playtest.py rules (or easy, alarms, airport, gate, walk, crowd, screen, planecrash, menus, damage, collapse, weather)   python playtest.py tour 737
+   python playtest.py rules (or easy, alarms, airport, gate, walk, crowd, screen, planecrash, menus, damage, collapse, weather, rescue, hangar, cargo, ports, chutes)   python playtest.py tour 737
    python playtest.py raid rules (or raid F-15: a robot pilot fights all the waves)
    python playtest.py war rules (or defend, fight, civil)"""
 import math
@@ -105,7 +105,7 @@ def rules():
         assert run(40, lambda: g.crashed, **keys), label + ": no crash"
         said = g.h_msg.getText()
         assert "say_pullup" in seen, label + ": no PULL UP warning"
-        run(16)
+        run(26, lambda: not g.crashed)
         assert not g.crashed and g.ground and g.pos.y == main.START[1], label + ": did not start again"
         print("%-16s %s" % (label, said))
     trees = [s for v in w.solids.values() for s in v if s[6] == "a tree" and s[2] < 40]
@@ -182,7 +182,7 @@ def planecrash():
     # a flying airliner
     g.others = True
     choose(who("F-15"))
-    o = g.airport.others[2]
+    o = g.airport.others[-1]
     run(.2)
     k = 0
     while (o.ground or o.pos.z < 120) and k < 60 * 400:
@@ -259,6 +259,10 @@ def collapse():
         run(1)
         w.smash(g, b, main.Vec3(b.x, b.y, (b.z + b.top) / 2), main.Vec3(0, 60, 0), 3)
         assert b.ruin.hurt > small
+        if name == "a hangar":          # loses only a part first
+            run(5)
+            assert .3 < b.ruin.stand.mean() < 1, b.ruin.stand.mean()
+            w.smash(g, b, main.Vec3(b.x, b.y, (b.z + b.top) / 2), main.Vec3(0, 60, 0), 3)
         g.pos.z = 900
         run(9)
         left = float(b.ruin.stand.mean())
@@ -522,7 +526,7 @@ def war(part):
         g.others = True
         choose(who("F-15"))
         run(1)
-        o = g.airport.others[2]
+        o = g.airport.others[-1]
         c = next(q for q in g.arms.targets if getattr(q, "o", None) is o)
         o.passed, o.wait, o.s, o.v = {"push", "hold"}, 0, o.off + 1500, 60
         run(1)
@@ -606,7 +610,7 @@ def alarms():
     air(0, 0, 300, 90, 60, .6)
     seen.clear()
     run(12)
-    assert not [s for s in seen if s.startswith("say_")], seen
+    assert not [s for s in seen if s.startswith("say_") and s[4:] not in main.RADIO], seen
     # the edge of the world
     for i in (who("Boeing 737"), who("SR-71")):
         choose(i)
@@ -682,7 +686,10 @@ def pieces(which):
             for p in g.wreck.pieces:
                 q = p[0].getPos()
                 assert q.z > g.world.ground(q.x, q.y) - 1 and (q - g.pos).length() < 600, kind.name
-            run(5)
+            if start[1] == -200:        # coming back by itself is the same everywhere: once for each plane is enough
+                continue
+            run(26, lambda: not g.crashed)
+            run(.1)
             assert not g.crashed and g.wreck is None and not g.plane.root.isHidden(), kind.name
         if g.plane.folds:
             air(0, 0, 400, 0)
@@ -735,7 +742,7 @@ def airport():
     g.pos = o.pos + main.Vec3(-math.sin(a), math.cos(a), 0) * 60
     g.h, g.ground, g.speed = o.h + 180, False, 60
     g.airport.update = lambda t, dt: None
-    assert run(3, lambda: g.crashed), "flew through another plane"
+    assert run(3, lambda: g.crashed or g.smashed), "flew through another plane"
     print(g.h_msg.getText())
     del g.airport.update
 
@@ -922,6 +929,250 @@ def menus():
     print("cameras, settings, times of day and air brakes ok")
 
 
+def rescue():
+    """A soft landing on water: the plane floats and a boat brings the pilot home. After a crash the fire trucks come."""
+    for kind in ("Boeing 737", "Cessna", "F-15"):
+        choose(who(kind))
+        air(0, -3400, 60, 90)
+        g.speed, g.throttle = 50, .05
+        assert run(40, lambda: g.afloat or g.crashed) and not g.crashed, kind + ": no water landing"
+        assert run(20, lambda: g.speed < 1) and not g.gear_down
+        g.foot.switch()
+        if g.foot.mode == "cabin":
+            g.foot.go_out()
+        assert g.foot.mode == "outside"
+        run(.5, up=True)
+        assert run(30, g.rescue.ready), kind + ": nobody came"
+        assert g.rescue.units[0].kind == "boat" and g.world.ground(g.pos.x, g.pos.y) < 0
+        g.foot.switch()
+        assert run(15, lambda: not g.afloat) and g.pos.y == main.START[1] and not g.foot.mode and not g.rescue.units, kind
+        print(kind, "|", g.h_msg.getText())
+    # the same without getting out, and in the river, where a boat may not fit
+    air(1420, 1400, 32, 88, 45, .05)
+    k = 0
+    while k < 60 * 40 and not (g.afloat or g.crashed):
+        g.step(1 / 60)
+        k += 1
+    assert g.afloat, "no landing in the lake: %s" % g.h_msg.getText()
+    assert run(40, g.rescue.ready)
+    print("lake:", [u.kind for u in g.rescue.units]); print("river:", "afloat" if g.afloat else "crashed", g.h_msg.getText())
+    # too fast and steep is still a crash
+    air(0, -3400, 300, 90)
+    assert run(30, lambda: g.crashed or g.afloat, down=True, space=True) and g.crashed, "a dive into the sea must be a crash"
+    assert run(20, lambda: g.rescue.ready())
+    print("crash in the sea:", [u.kind for u in g.rescue.units])
+    # on land: fire trucks and an ambulance put the fire out
+    for spot in ((300, -300), (1650, 700), (-1700, 1500)):
+        choose(who("Boeing 737"))
+        air(*spot, g.world.height(*spot) + 200, 0)
+        g.crash("a test", g.world.ground(*spot))
+        n = len(g.raid.chutes)
+        assert n == 9 and g.wreck.fires, n
+        now = [[tuple(q[1]) for q in f[2]] for f in g.wreck.fires]
+        assert run(20, g.rescue.ready), "nobody came"
+        assert [[tuple(q[1]) for q in f[2]] for f in g.wreck.fires][:len(now)] == now, "flames moved away from their place"
+        kinds = [u.kind for u in g.rescue.units]
+        run(5)
+        print("crash at", spot, kinds, "fire left %.0f%%" % (100 * g.rescue.fire_left()))
+        assert kinds == ["helicopter"] or "fire" in kinds and g.rescue.fire_left() < 1
+        assert run(26, lambda: not g.crashed)
+    assert g.crashes
+
+
+def hangar():
+    """Rolling in, repairing, leaving a broken plane there and coming back for it. Then somebody crashes into the hangar."""
+    H = g.hangars.lot[0]
+    def roll_in(kind):
+        choose(who(kind))
+        g.reset()
+        g.pos.x, g.pos.y, g.h = 85 - g.plane.length * .3, H.y + 5, -90
+        for zone in ("left", "nose"):
+            g.break_part(zone, 2, g.pos)
+        g.throttle = g.power = .25
+        assert run(40, lambda: g.speed == 0 and H.inside(g.pos)), "%s does not get into the hangar: %s %s" % (kind, g.pos, g.h_msg.getText())
+        run(.2)
+        assert H.patient() is g.plane and not g.crashed and g.plane.hurt["right"] == g.plane.hurt["tail"] == 0
+    for kind in ("Boeing 737", "A380", "F-15", "Cessna"):
+        roll_in(kind)
+        g.hangars.key()
+        run(7)
+        assert not any(g.plane.hurt.values()), kind + " is not repaired"
+        x = g.pos.x
+        run(1)
+        assert run(30, lambda: g.pos.x < 140 - g.plane.length / 2, s=True) and not any(g.plane.hurt.values()), "%s cannot get out: %.0f to %.0f" % (kind, x, g.pos.x)
+        print(kind, "in, repaired and out")
+    roll_in("F-15")
+    g.on_escape()
+    g.to_hangar()
+    assert H.stored, "the plane was not kept"
+    g.shelf.show(False)
+    choose(who("Cessna"))
+    run(3)
+    assert H.stored and H.open == 0 and H.blocked
+    g.foot.go_out()
+    g.foot.pos = main.Vec3(H.x - 40, H.y, main.GROUND)
+    run(3)
+    assert H.open == 1, "the door stays shut"
+    g.foot.h = -90
+    run(6, lambda: H.inside(g.foot.pos), up=True)
+    run(3, up=True)
+    assert H.inside(g.foot.pos), "cannot walk into the hangar: %s" % g.foot.pos
+    g.hangars.key()
+    run(7)
+    assert not any(H.stored["body"].hurt.values())
+    g.hangars.key()
+    assert "F-15" in g.plane.name and not H.stored and H.inside(g.pos) and not g.foot.mode, "did not get the plane back"
+    print("stored, walked in, repaired and flown again")
+    # crashing into hangars: they come down only a bit, and they are not black
+    for b in (H.b, next(s[7] for v in g.world.solids.values() for s in v if s[6] == "a hangar" and s[1] == 240)):
+        choose(who("F-15"))
+        air(60, b.y + 14, 26, -90)
+        g.speed = 60
+        assert run(8, lambda: g.crashed), "flew through a hangar"
+        run(8)
+        left = b.ruin.stand.mean()
+        print("hangar at %d: %.0f%% still stands, windows %s" % (b.y, left * 100, b.ruin.windows))
+        assert .4 < left < .99 and not b.ruin.windows
+    g.world.mend()
+    run(1)
+    assert H.whole and not H.b.ruin and not H.root.isHidden()
+
+
+def cargo():
+    """The cargo panel: doors, loading, unloading, a full plane, and dropping cargo from the air."""
+    F = g.freight
+    choose(who("Boeing 737"))
+    F.switch()
+    assert not F.on, "an airliner has no cargo panel"
+    for i, kind in enumerate(main.HANGAR):
+        if kind.group not in ("Army transport", "Giant"):
+            continue
+        choose(i)
+        F.switch()
+        assert F.on
+        if F.have["Tank"]:
+            F.change(0, -1)
+            run(9, lambda: not F.moving)
+        else:
+            F.doors()
+        run(2.2)
+        assert F.door == 1 and (not F.front or g.plane.nose_open > .8)
+        n = 0
+        while F.used() < F.room():
+            F.change(n % 4 if F.used() + main_kinds[n % 4] <= F.room() else 3, 1)
+            assert run(9, lambda: not F.moving) or not F.moving
+            n += 1
+        F.change(3, 1)
+        assert F.used() == F.room() and not F.moving, "more than fits"
+        F.doors()
+        run(2.2)
+        assert F.door == 0
+        x = g.pos.y
+        run(16, lambda: not g.ground, space=True)
+        assert not g.ground and not F.on, kind.name + " does not take off with cargo"
+        g.pos.z = 300
+        run(.1)
+        before = sum(F.have.values())
+        F.doors()
+        assert sum(F.have.values()) == before - 1 and len(F.drops) == 1
+        print(kind.name, "loaded", n, "| take-off run %.0f m" % (g.pos.y - x))
+    k = 0
+    while F.drops and F.drops[0][1] and k < 60 * 60 and F.drops[0][0].getZ() > g.world.height(*F.drops[0][0].getPos().xy) + .1:
+        g.step(1 / 60)
+        k += 1
+    print("the cargo came down after %.0f s" % (k / 60))
+    assert k < 60 * 60
+
+
+def ports():
+    """Every airport: take off from it, and land on it; the tower talks."""
+    import layout
+    talk = []
+    keep = g.radio
+    g.radio = lambda name, now=False: talk.append(name)
+    for k, (name, x, y) in enumerate(layout.STARTS):
+        g.port = k
+        choose(who("Boeing 737"))
+        assert (g.pos.x, g.pos.y) == (x, y) and abs(g.world.ground(x, y) - main.GROUND) < .2, name
+        talk.clear()
+        assert run(25, lambda: not g.ground, space=True) and g.world.on_runway(g.pos.x, g.pos.y), name + ": the runway is too short"
+        run(8, lambda: g.above > 60, up=True)
+        run(1)
+        assert "airborne" in talk and not g.crashed
+        rx, ry, w, l = min(layout.ALL_RUNWAYS, key=lambda q: abs(q[0] - x) + abs(q[1] - y))
+        g.port = 0
+        air(rx, ry - l - 1500, 230, 0)
+        g.throttle = g.power = .1
+        g.speed = 40
+        run(1)
+        g.pos.y, g.pos.z = ry - l - 420, 70
+        g.tower.high = True
+        assert run(60, lambda: g.ground or g.crashed or g.afloat) and g.ground and not g.crashed and not g.afloat, "%s: %s" % (name, g.h_msg.getText())
+        assert g.world.on_runway(g.pos.x, g.pos.y), "%s: landed at %s" % (name, g.pos)
+        run(1)
+        print(name, talk)
+        assert "final" in talk and ("welcome" if rx == 0 else "landed") in talk
+    g.radio = keep
+    for n in main.RADIO:
+        assert "say_" + n in g.snd
+    # the airliners at the gates are all different, and the A380 is one of those that fly
+    names = [o.plane.name for o in g.airport.others]
+    print(names)
+    assert len(set(names)) == 4 and "Airbus A380" in names
+
+
+def chutes():
+    """Parachutes of enemy pilots can be shot; the spare one opens and everybody lands."""
+    from raid import Parachute
+    choose(who("F-15"))
+    air(0, 0, 400, 0)
+    q = Parachute(g.raid, main.Vec3(0, 160, 398))
+    g.raid.chutes.append(q)
+    g.arms.targets.append(q)
+    g.throttle = g.power = .2
+    assert run(5, lambda: g.raid.chutes_hit, a=True), "bullets go through the parachute"
+    assert q.top.isHidden()
+    run(1.5)
+    assert not q.top.isHidden() and q.gone == 0
+    # a plane that is shot down comes down, breaks into pieces and burns, and the small window shows it
+    from raid import Enemy
+    e = Enemy(g.raid, g.raid.models[0], g.pos + main.Vec3(80, 300, 60), 0)
+    g.raid.enemies.append(e)
+    g.arms.targets.append(e)
+    g.smashed = []
+    e.blow()
+    run(.2)
+    assert g.crashcam.target is e and g.crashcam.view.isActive(), "no crash camera"
+    assert run(20, lambda: e.done, up=True) and g.smashed and len(g.smashed[-1].pieces) >= 4 and g.smashed[-1].fires, "no wreck"
+    run(9, up=True)
+    assert not g.crashcam.view.isActive() and not g.crashcam.target
+    o = next(t for t in g.arms.targets if type(t).__name__ == "Parked")
+    o.blow()
+    run(1)
+    assert o.np.isHidden() and len(g.smashed) == 2
+    g.world.mend()
+    run(.2)
+    assert not o.np.isHidden() and o.gone == 0
+    t = next(t for t in g.arms.targets if type(t).__name__ == "Airliner")
+    g.others, t.o.lost, t.gone = True, 0, 0
+    for high in (True, False):              # an airliner in the air, and one on the ground
+        g.smashed = []
+        t.o.ground, t.o.v = not high, 60 if high else 0
+        t.o.pos = main.Vec3(-600, -900, g.world.ground(-600, -900) + (120 if high else 5))
+        t.pos = main.Vec3(t.o.pos)
+        t.blow()
+        assert t.o.plane.root.isHidden()
+        assert run(20, lambda: not t.falling, up=True) and g.smashed and len(g.smashed[-1].pieces) >= 6 and g.smashed[-1].fires, "airliner left no wreck"
+        assert t.o.plane.root.isHidden(), "the airliner came back at once"
+    print("shot down planes really crash")
+    q.left = .1
+    run(.3)
+    assert q not in g.arms.targets and q not in g.raid.chutes
+    print("parachute hit, spare opened, landed")
+
+
+main_kinds = [w for _, w in __import__("freight").KINDS]
+
 job = sys.argv[1]
 
 
@@ -940,7 +1191,7 @@ elif job == "gate":
 elif job in ("raid", "war"):
     {"raid": raid, "war": war}[job](sys.argv[2])
 elif job != "tour":
-    {"rules": rules, "easy": easy, "alarms": alarms, "airport": airport, "menus": menus, "screen": screen, "planecrash": planecrash, "walk": walk, "crowd": crowd, "damage": damage, "collapse": collapse, "weather": weather}[job]()
+    {"rules": rules, "easy": easy, "alarms": alarms, "airport": airport, "menus": menus, "screen": screen, "planecrash": planecrash, "walk": walk, "crowd": crowd, "damage": damage, "collapse": collapse, "rescue": rescue, "hangar": hangar, "cargo": cargo, "ports": ports, "chutes": chutes, "weather": weather}[job]()
 else:
     tour(who(sys.argv[2]))
 print("ALL GOOD:", *sys.argv[1:])

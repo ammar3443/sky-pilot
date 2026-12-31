@@ -3,8 +3,9 @@ import random
 
 from panda3d.core import Vec3, Vec4
 
-from clash import husk
-from raid import Enemy, Parachute
+from clash import Fallen, husk
+from raid import Enemy
+from rescue import bail_out
 
 
 class Airliner(Enemy):
@@ -51,9 +52,7 @@ class Airliner(Enemy):
             self.jump()
 
     def jump(self):
-        for k in range(7):
-            q = Parachute(self.g.raid, self.pos + Vec3(random.uniform(-26, 26), random.uniform(-26, 26), random.uniform(-9, 9)))
-            self.g.raid.chutes.append(q)
+        bail_out(self.g, self.pos, 7, self.v * .4, 6)
 
     def blow(self):
         g, o = self.g, self.o
@@ -63,6 +62,7 @@ class Airliner(Enemy):
         o.lost, self.gone = 40.0, 1.0
         g.radio("civil", True)
         if o.ground:
+            Fallen(g, o.plane, self.np, self.v * .5)
             self.np.removeNode()
             self.np = None
             g.arms.boom(Vec3(self.pos), "the ground", None, 14, .5, Vec3(0))
@@ -71,6 +71,7 @@ class Airliner(Enemy):
         self.h, self.p, self.r, self.speed = o.h, o.p, o.r, max(45, o.v)
         self.falling, self.done, self.t, self.smoke = True, False, 0.0, 0.0
         self.jump()
+        g.crashcam.follow(self)
         g.say("Airliner down!  Everybody jumped out with parachutes", 3)
 
 
@@ -109,8 +110,7 @@ class Parked:
         self.g.world.unsolid([self.box])
 
     def blow(self):
-        self.gone = 1e9
-        self.np.setColorScale(.10, .09, .085, 1)
-        self.np.setR(5)
+        Fallen(self.g, self.shape, self.np, Vec3(0))
+        self.struck()
         self.g.arms.scorch(Vec3(self.pos.x, self.pos.y, self.g.world.height(self.pos.x, self.pos.y)), self.size)
         self.g.say("You blew up a parked plane!  Nobody was in it", 2.5)

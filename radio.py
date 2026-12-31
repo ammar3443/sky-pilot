@@ -30,12 +30,12 @@ for path in glob.glob(os.path.join(sys.argv[1], "*.wav")):
         x = np.frombuffer(w.readframes(w.getnframes()), "<i2").astype(float).reshape(-1, ch)[:, 0] / 32768
     loud = np.nonzero(abs(x) > .01)[0]
     x = x[max(0, loud[0] - 200):loud[-1] + 900]
-    deep = {"C": .90, "W": .92, "P": .95}[who]          # a bigger, deeper man
+    deep = {"C": .90, "W": .92, "P": .95, "T": .97}[who]          # a bigger, deeper man
     x = np.interp(np.arange(0, len(x) - 1, rate / RATE * deep), np.arange(len(x)), x)
     chest = band(x, 90, 420)
     x = even(band(x, 260, 3300 if who != "W" else 5200))
     x = x / abs(x).max()
-    x = np.tanh(x * (3.2 if who != "W" else 2.2)) + (.9 if who != "P" else .4) * chest / max(1e-6, abs(chest).max())
+    x = np.tanh(x * (3.2 if who != "W" else 2.2)) + (.9 if who not in "PT" else .3) * chest / max(1e-6, abs(chest).max())
     if who != "W":                                      # microphone click, hiss, and the "kssht" at the end
         hiss = band(rng.normal(0, 1, len(x) + int(RATE * .34)), 700, 3800)
         shape = np.full(len(hiss), .035)

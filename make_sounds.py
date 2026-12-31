@@ -130,4 +130,12 @@ for i in range(int(RATE * 3.2)):
     phase += 2 * math.pi * (430 + 190 * math.sin(2 * math.pi * t / 1.6 - 1.57)) / RATE
     siren.append(.30 * (math.sin(phase) + .35 * math.sin(2 * phase) + .2 * math.sin(3 * phase)) * min(1, t * 6, (3.2 - t) * 2))
 save("siren.wav", siren)
+phase, truck, rough = 0.0, [], 0.0       # fire truck: two tones and a big engine
+for i in range(int(RATE * 5.6)):
+    t = i / RATE
+    phase += 2 * math.pi * (440 if t % 1.1 < .55 else 587) / RATE
+    rough += (rnd.uniform(-1, 1) - rough) * .05
+    horn = math.tanh(1.8 * (math.sin(phase) + .5 * math.sin(2 * phase) + .3 * math.sin(3 * phase)))
+    truck.append((.30 * horn + rough * .9 * (1 + .5 * math.sin(2 * math.pi * 34 * t))) * min(1, t / 1.5, (5.6 - t) / 1.2))
+save("truck.wav", truck)
 print("sounds written")

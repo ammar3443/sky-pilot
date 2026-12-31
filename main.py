@@ -7,7 +7,7 @@ import sys
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")      # else numpy sets aside 400 MB that a game never needs
 import numpy as np  # noqa: E402
-from panda3d.core import (AntialiasAttrib, BitMask32, CardMaker, ClockObject, Filename, FrameBufferProperties,
+from panda3d.core import (DynamicTextFont, AntialiasAttrib, BitMask32, CardMaker, ClockObject, Filename, FrameBufferProperties,
                           GraphicsOutput, GraphicsPipe, KeyboardButton, LineSegs, LColor, LMatrix4f, MouseButton, NodePath, OrthographicLens,
                           PerspectiveLens, Camera, Point2, Point3, SamplerState, TextNode, Texture,
                           TransparencyAttrib, Vec3, Vec4, WindowProperties, loadPrcFileData)
@@ -49,6 +49,13 @@ from shapes import Mesh, hexcol  # noqa: E402
 from town import Town  # noqa: E402
 from weapons import Arms  # noqa: E402
 import clash  # noqa: E402
+import layout  # noqa: E402
+import ports  # noqa: E402
+from crashcam import CrashCam  # noqa: E402
+from freight import Freight  # noqa: E402
+from hangar import Hangars  # noqa: E402
+from rescue import Rescue, bail_out  # noqa: E402
+from tower import Tower  # noqa: E402
 from cargo import Loading  # noqa: E402
 from crowd import Crowd  # noqa: E402
 from foot import EYE, Foot  # noqa: E402
@@ -56,9 +63,10 @@ from shelf import Shelf  # noqa: E402
 from war import War  # noqa: E402
 from world import NO_SHADOW, World  # noqa: E402
 
-CEILING, EDGE = 1500, 4300
+CEILING, EDGE = 1500, 5000
 START = (0, -690)
-RADIO = ("war", "bandits", "kill1", "kill2", "kill3", "kill4", "fox", "bombs", "guns", "hit", "base", "enemybase", "win", "lose", "wing", "lostwing", "flak", "lock", "civil", "clear", "repair")
+RADIO = ("war", "bandits", "kill1", "kill2", "kill3", "kill4", "fox", "bombs", "guns", "hit", "base", "enemybase", "win", "lose", "wing", "lostwing", "flak", "lock", "civil", "clear", "repair",
+         "airborne", "approach", "final", "welcome", "landed", "broken", "help", "boat", "fixed", "gate", "push")
 CAMERAS = [("Behind", 62), ("Cockpit", 84), ("Wing", 66), ("Nose", 72), ("Tail", 66), ("Wheels", 72),
            ("Front", 58), ("Spin around", 58), ("Fly-by", 40), ("Passenger", 84)]
 # where the light comes from and its colours: sun, brightness in the shade, sky near the ground, middle, top, glow round the sun
@@ -114,7 +122,7 @@ class Game(ShowBase):
         self.big = not SMOKE and hasattr(self.win, "requestProperties")
         if self.big:
             self.set_fullscreen(True)
-        self.font = self._font()
+        self.font, self.loud = self._font(), self._font(1.6)
         self._loading()
         self.tex = Textures(self.loader)
         self._light()
@@ -126,6 +134,7 @@ class Game(ShowBase):
         self.loose, self.shake, self.scene_at, self.watch_from = [], 0.0, None, None
         self.light_up(0)
         self.crashes, self.others, self.old_mouse, self.came_from = True, True, 0, "title"
+        self.port, self.afloat = 0, 0.0
         self.t, self.spin, self.spin_up = 0.0, 0.0, 10.0
         self.look_h = self.look_p = 0.0
         self.drag = self.grab = self.flyby = self.chase = None
@@ -143,9 +152,12 @@ class Game(ShowBase):
         self.arms = Arms(self)
         self.raid = Raid(self)
         self.war = War(self)
+        self.rescue, self.hangars, self.freight, self.tower = Rescue(self), Hangars(self), Freight(self), Tower(self)
+        self.port_people = ports.people(self)
+        self.crashcam = CrashCam(self)
         giant = Parked(self, *next(q for q in self.parked if q[5].name.startswith("C-5")))
         self.parked = [q for q in self.parked if q[5] is not giant.shape and not q[5].name.startswith("C-5")]
-        army = self.airport.others[2]
+        army = self.airport.others[-1]
         self.arms.targets.append(giant)
         self.cargo.append(Loading(self, giant.pos.x + 16.2, giant.pos.y, GROUND + .08, -90, 2.95, 2.3, lambda: giant.gone <= 0))
         at = army.trip.at(0)
@@ -166,7 +178,7 @@ class Game(ShowBase):
                         ("f11", lambda: self.set_fullscreen(not self.big)), ("h", self.to_hangar), ("x", self.on_crashes),
                         ("z", lambda: self.set_quality(not self.high, True)),
                         ("g", lambda: self.press("gear")), ("f", lambda: self.press("flaps")), ("l", lambda: self.press("lights")),
-                        ("e", lambda: self.press("engine")), ("b", lambda: self.press("brake")), ("p", lambda: self.press("pilot")), ("n", self.on_nose), ("k", lambda: self.press("spoilers")),
+                        ("e", lambda: self.press("engine")), ("b", lambda: self.press("brake")), ("p", lambda: self.press("pilot")), ("n", lambda: self.freight.doors()), ("i", lambda: self.freight.switch()), ("y", lambda: self.hangars.key()), ("k", lambda: self.press("spoilers")),
                         ("arrow_left", lambda: self.pick(-1)), ("arrow_right", lambda: self.pick(1)),
                         ("tab", self.pick_group), ("q", self.on_raid), ("j", self.on_war), ("u", self.foot.switch), ("wheel_up", lambda: self.shelf.scroll(-1)), ("wheel_down", lambda: self.shelf.scroll(1)), ("arrow_up", lambda: self.pick_colour(1)), ("arrow_down", lambda: self.pick_colour(-1)),
                         ("mouse1", self.on_click), ("mouse1-up", self.on_release)):
@@ -188,18 +200,22 @@ class Game(ShowBase):
         self.win.requestProperties(p)
         self.big = on
 
-    def _font(self):
-        path = os.path.realpath(os.path.join(os.environ.get("WINDIR", "C:\\Windows"), "Fonts", "segoeuib.ttf"))
-        try:
-            font = self.loader.loadFont(Filename.fromOsSpecific(path).getFullpath())
-            font.setPixelsPerUnit(90)
-            return font
-        except OSError:
+    def _font(self, edge=0.0, sharp=90):
+        """The game's own letters (see make_font.py); with an edge they get a dark outline, for words over the picture."""
+        path = os.path.join(HERE, "assets", "skypilot.ttf")
+        font = DynamicTextFont(Filename.fromOsSpecific(path))
+        if not font.isValid():
             return None         # fall back to the built-in lettering
+        font.setPixelsPerUnit(sharp)
+        if edge:
+            font.setPageSize(1024, 1024)
+            font.setTextureMargin(6)
+            font.setOutline((.02, .06, .13, 1), edge, .25)
+        return font
 
     def text(self, parent, x, y, size, align=TextNode.ACenter, col=(1, 1, 1, 1), words=""):
         return OnscreenText(text=words, parent=parent, pos=(x, y), scale=size, fg=col, align=align,
-                            shadow=(.02, .06, .12, .8), mayChange=True, **({"font": self.font} if self.font else {}))
+                            shadow=(.02, .06, .12, .55 if size >= .055 else .85), mayChange=True, **({"font": self.loud if size >= .055 or parent in (self.a2dBottomLeft, self.a2dBottomRight, self.a2dTopLeft, self.a2dTopRight) else self.font} if self.font else {}))
 
     def _loading(self):
         self.wait_text = self.text(self.aspect2d, 0, 0, .12, words="Getting the island ready...")
@@ -346,8 +362,9 @@ class Game(ShowBase):
 
     def _park_planes(self):
         by = {c.__name__: c for c in HANGAR}
-        rows = [("A380", 118, -140, -90, 1), ("Legacy", 100, 150, 180, 12), ("Falcon", -1206, -1290, 80, 6), ("Trainer", 98, 300, 200, 4),
+        rows = [("Legacy", 100, 150, 180, 12), ("Falcon", -1206, -1290, 80, 6), ("Trainer", 98, 225, 200, 4),
                 ("Fighter", -1200, -1480, 80, 6), ("Fighter", -1200, -1430, 80, 6), ("Bomber", -1212, -1330, 90, 7), ("Galaxy", 108, 455, -90, 6)]
+        rows += [(name, x + 97, y + 40, -90, colour) for (_, x, y), name, colour in zip(layout.PORTS, ("A320", "B777"), (9, 8))]
         self.parked = []
         for name, x, y, h, colour in rows:
             p = by[name](self.render, self.tex)
@@ -368,7 +385,7 @@ class Game(ShowBase):
     def _sounds(self):
         names = ("engine", "jet", "pop", "ring", "boing", "win", "crash", "splash", "click", "chime",
                  "say_pullup", "say_stall", "say_gear", "say_bank", "say_sink", "say_overspeed",
-                 "tyres", "rain", "wind", "thunder", "gun", "missile", "boom", "siren", "say_raid", "collapse", "crumble", "crunch", "say_mayday", "say_traffic", "say_cleared", "say_c100", "say_c50", "say_c30", "say_c20", "say_c10")
+                 "tyres", "truck", "rain", "wind", "thunder", "gun", "missile", "boom", "siren", "say_raid", "collapse", "crumble", "crunch", "say_mayday", "say_traffic", "say_cleared", "say_c100", "say_c50", "say_c30", "say_c20", "say_c10")
         names += tuple("say_" + n for n in RADIO)
         self.snd = {n: self.loader.loadSfx(Filename.fromOsSpecific(self.tex.path(n + ".wav"))) for n in names}
         self.muted = False
@@ -405,7 +422,10 @@ class Game(ShowBase):
             np.setTransparency(TransparencyAttrib.MAlpha)
         self.title = self.aspect2d.attachNewNode("title")
         band(self.title, -1, -.37, .74)
-        text(self.title, 0, .72, .22, words="Sky Pilot")
+        name = text(self.title, 0, .69, .30, words="Sky Pilot", col=(1, .86, .30, 1))
+        if self.loud:
+            name.setFont(self._font(2.6, 160))
+        name.textNode.setSlant(.16)
         self.t_plane = text(self.title, 0, -.49, .095)
         self.t_group = text(self.title, 0, -.565, .046, col=(.75, .85, .95, 1))
         self.t_colour = text(self.title, 0, -.635, .05)
@@ -419,7 +439,7 @@ class Game(ShowBase):
         self.rows, self.row = [], 0
         for k in range(len(self.menu())):
             self.rows.append(text(self.pause, 0, .60 - k * .102, .060))
-        text(self.pause, 0, -.90, .042, col=(.75, .85, .95, 1), words="Up and down: choose      Left and right, or a click: change      ESC: back")
+        text(self.pause, 0, -.93, .042, col=(.75, .85, .95, 1), words="Up and down: choose      Left and right, or a click: change      ESC: back")
         self.pause.hide()
 
     # ---------- settings ----------
@@ -438,10 +458,15 @@ class Game(ShowBase):
                 ("Graphics", "Best" if self.high else "Faster", lambda s: self.set_quality(not self.high)),
                 ("Sound", "Off" if self.muted else "On", flip("muted")),
                 ("Screen", "Full" if self.big else "Window", lambda s: self.set_fullscreen(not self.big)),
+                ("Start at", layout.STARTS[self.port][0], self.set_port),
                 ("Repair all buildings", None, lambda s: (self.world.mend(), self.t_menu.setText("Good as new!"))),
                 ("Back to the runway", None, lambda s: self.on_restart()),
                 ("Pick another plane", None, lambda s: self.to_hangar()),
                 ("Quit the game", None, lambda s: self.userExit())]
+
+    def set_port(self, step):
+        """Which airport the flights begin at."""
+        self.port = (self.port + step) % len(layout.STARTS)
 
     def show_menu(self):
         self.t_menu.setText("Settings")
@@ -547,6 +572,8 @@ class Game(ShowBase):
     def pick(self, step):
         if self.state == "pause":
             self.menu_key(0, step)
+        if self.state == "fly" and self.freight.on:
+            self.freight.press(0, step)
         if self.state == "title" and self.shelf.open:
             self.shelf.move(step)
         elif self.state == "title":
@@ -565,6 +592,8 @@ class Game(ShowBase):
     def pick_colour(self, step):
         if self.state == "pause":
             self.menu_key(step, 0)
+        if self.state == "fly" and self.freight.on:
+            self.freight.press(step, 0)
         if self.state == "title" and self.shelf.open:
             self.shelf.move(-step * 4)
         elif self.state == "title":
@@ -583,10 +612,13 @@ class Game(ShowBase):
         self.inside = Cockpit(self.room, self.tex, self.font, self.plane.cockpit)
         self.paint = self.plane.first_paint()
         self.reset()
+        self.freight.fresh()
 
     def to_hangar(self):
         if self.state == "pause":
             self.pause.hide()
+            if self.came_from == "fly" and self.hangars.keep():
+                self.say("Your plane stays in the hangar", 3)
             self.state = "title"
             self.reset()
             self.show_title(True)
@@ -675,11 +707,6 @@ class Game(ShowBase):
         self.talk = "say_" + name
         self.play(self.talk, .95)
 
-    def on_nose(self):
-        if hasattr(self.plane, "nose") and self.state == "fly" and self.ground and self.speed < 1:
-            self.nose = not self.nose
-            self.say("Nose up: drive the tank in!" if self.nose else "Nose closed", 1.8)
-
     def pointed_at(self):
         """Which cockpit control is under the mouse?"""
         mw = self.mouseWatcherNode
@@ -708,6 +735,10 @@ class Game(ShowBase):
             else:
                 self.greet = False
                 self.shelf.show(True)
+            return
+        mw = self.mouseWatcherNode
+        if mw and mw.hasMouse() and self.freight.click(mw.getMouseX(), mw.getMouseY()):
+            self.grab = "button"
             return
         found = self.pointed_at()
         if found == "throttle":
@@ -764,8 +795,13 @@ class Game(ShowBase):
             self.raid.again()
             self.war.again()
             self.foot.drop()
+            self.rescue.clear()
+            self.crashcam.stop()
+            self.freight.close()
+            self.freight.want_open, self.freight.door = False, 0.0
+            self.tower.again()
         self.sore, self.leak, self.roll_speed, self.may_back = {}, 0.0, 0.0, False
-        x, y = self.war.start if hasattr(self, "war") and self.war.on else START
+        x, y = self.war.start if hasattr(self, "war") and self.war.on else layout.STARTS[self.port][1:]
         self.pos = Vec3(x, y, GROUND + self.plane.wheel)
         self.h = self.p = self.r = 0.0
         self.speed = self.throttle = self.power = self.climb = self.above = 0.0
@@ -774,7 +810,7 @@ class Game(ShowBase):
         self.steer = self.lift = 0.0
         self.engine = self.lights = self.gear_down = True
         self.brake = self.autopilot = self.sign = self.gear_mine = False
-        self.flaps, self.crashed = 0, 0.0
+        self.flaps, self.crashed, self.afloat = 0, 0.0, 0.0
         self.spoil, self.trail, self.brakes_up = 0.0, 0.0, False
         self.stalled, self.warning, self.quiet, self.called = False, "", 0.0, 200
         self.nose = self.state == "title"
@@ -848,7 +884,8 @@ class Game(ShowBase):
         harm = plane.hurt
         lost = (harm["right"] > 1) - (harm["left"] > 1)         # which way a broken wing pulls the plane
         broken = sum(v > 1 for v in harm.values())
-        top = plane.top * (1 - .09 * self.flaps) * (1 - .07 * broken)
+        heavy = self.freight.heavy()
+        top = plane.top * (1 - .06 * heavy) * (1 - .09 * self.flaps) * (1 - .07 * broken)
         for k in list(self.sore):
             self.sore[k] -= dt
             if self.sore[k] <= 0:
@@ -870,6 +907,9 @@ class Game(ShowBase):
         g = self.world.ground(self.pos.x, self.pos.y)
         self.above = self.pos.z - plane.wheel - max(g, 0)
 
+        if self.afloat:
+            self.drift(dt)
+            return
         if self.ground:
             slowing = 34 if self.brake else 15 if self.held("s") else 9
             if plane.sound == "jet" and self.held("s") and self.speed > 14:     # the engines push backwards
@@ -909,7 +949,7 @@ class Game(ShowBase):
                 self.crash("a steep hill", g)
             else:
                 self.pos.z = g + plane.wheel
-                off = 31 - 3 * self.flaps       # flaps help you take off sooner
+                off = 31 + 5 * heavy - 3 * self.flaps       # flaps help you take off sooner
                 if self.speed > off and self.throttle > .3 and (lift > 0 or self.speed > off + 17):
                     self.ground, self.p, self.bounce = False, max(self.p, 6), 1.1
                     self.say("Take off!", 2)
@@ -924,6 +964,10 @@ class Game(ShowBase):
         self.speed = max(12, self.speed)
         # close to flat ground with little power, the plane helps you land softly
         flat = g > .5 and self.above < 70 and self.world.slope(self.pos.x, self.pos.y) < (.2 if self.above < 25 else .12)
+        # the same over the sea in front of a runway on the coast: there the runway counts, not the water
+        coast = g < 8 and any(abs(self.pos.x - x) < 120 and l < abs(self.pos.y - y) < l + 900 and (self.pos.y - y) * math.cos(math.radians(self.h)) < 0 for x, y, w, l in layout.ALL_RUNWAYS[2:])
+        height = self.pos.z - plane.wheel - GROUND if coast else self.above
+        flat = flat or coast and 0 < height < 70
         calm = flat and self.throttle < .55
         self.r += (self.steer * 46 * (min(1, .25 + self.above / 45) if calm else 1) + lost * (5 if calm else 13) - self.r) * ease
         self.h -= self.r / 46 * plane.turn * dt
@@ -933,7 +977,7 @@ class Game(ShowBase):
         elif abs(self.lift) < .1 and self.throttle > .85 and self.above < 70:
             want = 6                        # full power near the ground: climb away by itself
         if calm:
-            want = max(want, -(3 + self.above * .38))
+            want = max(want, 1.0 if coast and height < 5 else -(3 + height * .38))
         # too slow: the wings stop holding the plane up and the nose drops until it is fast enough again
         if self.speed < slowest - 4 and not (calm and self.above < 35):
             self.stalled = True
@@ -961,16 +1005,19 @@ class Game(ShowBase):
             self.shake = max(self.shake, .10 + .10 * math.sin(self.t * .9))
         self.pos += Vec3(-math.sin(a) * math.cos(b), math.cos(a) * math.cos(b), math.sin(b)) * self.speed * dt
         if plane.folds and not self.gear_mine:
-            self.gear_down = self.above < (60 if self.climb < 0 else 30)
+            self.gear_down = self.above < (60 if self.climb < 0 else 30) and (g > .5 or self.climb > 0)
         elif plane.folds and self.above < 20 and self.climb < 0 and self.throttle < .55 and not self.gear_down:
             self.gear_down = True           # never let anybody land without wheels
             self.say("Wheels down!", 1.5)
 
         g = self.world.ground(self.pos.x, self.pos.y)
         if self.bounce > 0:         # a bounce never goes into the hill in front
-            self.pos.z = max(self.pos.z, max(g, 0) + plane.wheel)
-        if self.pos.z <= max(g, 0) + plane.wheel and self.bounce <= 0:
-            if g < .5:
+            self.pos.z = max(self.pos.z, g + plane.wheel, getattr(plane, "R", 1.0))
+        if g < .5 and self.pos.z <= getattr(plane, "R", 1.0) and self.bounce <= 0 or g >= .5 and self.pos.z <= g + plane.wheel and self.bounce <= 0:
+            if g < .5 and self.p > -14 and self.speed < 85 and abs(self.r) < 24:
+                self.ditch()
+                return
+            elif g < .5:
                 self.crash("the water", g)
             elif self.world.slope(self.pos.x, self.pos.y) > .28:
                 self.crash("the mountain" if g > 120 else "a hill", g)
@@ -1045,6 +1092,51 @@ class Game(ShowBase):
         elif self.above > 120:
             self.called = 200
 
+    def ditch(self):
+        """A soft belly landing on the water: the plane swims, and help comes."""
+        self.afloat, self.ground, self.wet_wait = .01, True, 1.0
+        self.throttle = self.power = 0.0
+        self.engine = self.gear_down = self.autopilot = self.stalled = self.brake = False
+        self.gear_mine, self.warning = True, ""
+        self.h_warn.setText("")
+        self.shake = max(self.shake, .5)
+        self.play("splash", 1)
+        self.say("Great water landing!  The plane floats", 3)
+        for _ in range(26):
+            self.puff(Vec3(random.gauss(0, 7), random.gauss(0, 7), random.uniform(4, 14)) + self.arms.ways() * self.speed * .4, 1.2 + self.plane.length * .05,
+                      (.95, .98, 1, .75), random.uniform(.9, 1.7), 11)
+
+    def drift(self, dt):
+        """Swimming: slowing down, rocking on the waves, waiting for the boat."""
+        self.afloat += dt
+        plane, a = self.plane, math.radians(self.h)
+        self.speed = max(0, self.speed - (4 + self.speed * .38) * dt)
+        fwd = Vec3(-math.sin(a), math.cos(a), 0)
+        p = self.pos + fwd * self.speed * dt
+        nose = p + fwd * plane.length * .5
+        if self.world.ground(nose.x, nose.y) > -.3 and self.world.ground(nose.x, nose.y) > self.world.ground(p.x, p.y) or self.world.hit(nose.x, nose.y, 2):
+            self.speed = 0
+        else:
+            self.pos.x, self.pos.y = p.x, p.y
+        ease = min(1, dt * 2)
+        self.pos.z += (getattr(plane, "R", 1.0) * .35 + .14 * math.sin(self.t * 1.1) - self.pos.z) * ease
+        self.r += (2.2 * math.sin(self.t * .9) - self.r) * ease
+        self.p += (1.4 * math.sin(self.t * .7 + 1) + self.speed * .12 - self.p) * ease
+        self.power -= self.power * ease
+        self.rpm -= self.rpm * ease
+        self.climb = self.load = self.above = self.roll_speed = 0.0
+        self.throttle, self.engine = 0.0, False
+        if self.speed > 4 and random.random() < dt * 40:
+            for s in (-1, 1):
+                self.puff(Vec3(math.cos(a), math.sin(a), 0) * s * 5 + Vec3(0, 0, 4), 1 + plane.length * .03, (.95, .98, 1, .6), 1.1, 9, at=self.pos + fwd * random.uniform(-.3, .3) * plane.length)
+        if self.speed < 1 and not self.rescue.units:
+            plane.root.setPos(self.pos)
+            plane.root.setHpr(self.h, 0, 0)
+            self.rescue.call(self.pos, plane.length, None, .5)
+            self.rescue.float_rafts(plane)
+        elif self.rescue.units and not self.foot.mode and self.msg_left <= 0:
+            self.say("The rescue team is here!  Press U to go with them" if self.rescue.ready() else "Help is coming!  Press U to get out", 1.2)
+
     def bump(self, rolling):
         """Did any part of the plane touch something?"""
         if self.crashed or (rolling and self.speed < 2):
@@ -1116,6 +1208,8 @@ class Game(ShowBase):
         words = {"nose": "nose", "left": "left wing", "right": "right wing", "tail": "tail"}[zone]
         if level > 1:
             self.loose.append(Loose(self, zone))
+            if plane.airline and not self.ground:       # some passengers are blown out: they float down
+                bail_out(self, spot, 3, self.arms.ways() * self.speed * .5, 5)
             if not self.ground:
                 self.play("say_mayday", 1)
                 self.say("Half the %s broke off!  Land carefully" % words if zone in ("left", "right") else "The %s is broken!  Land carefully" % words, 3.5)
@@ -1147,7 +1241,7 @@ class Game(ShowBase):
             self.warning, self.stalled = "", False
             return
         house = thing[7] if thing else None
-        self.crash_long = self.crashed = 15.0 if house else 10.0
+        self.crash_long = self.crashed = 24.0 if house else 21.0
         self.warning, self.stalled = "", False
         self.shake = 1.0
         self.hit_speed = self.speed
@@ -1161,6 +1255,9 @@ class Game(ShowBase):
         self.loose = []
         self.wreck = Wreck(self, wet, bool(house), 1.7 if what == "a fuel tank" else 1.0)
         self.scene_at = self.watch_from = None
+        self.rescue.call(self.pos, self.plane.length, self.wreck)
+        if not wet or g < -3:
+            bail_out(self, self.pos, 9 if self.plane.airline else 1, None, 17 if self.pos.z < max(0, g) + 25 else 8)
         if house:
             a, b, size = math.radians(self.h), math.radians(self.p), self.plane.length / 28
             go = Vec3(-math.sin(a) * math.cos(b), math.cos(a) * math.cos(b), math.sin(b)) * self.hit_speed
@@ -1379,8 +1476,12 @@ class Game(ShowBase):
                 self.mouse_moves(dt)
                 self.fly(dt)
                 self.foot.update(dt)
+                self.rescue.update(dt)
+                self.tower.update(dt)
             else:
                 self.shelf.update(dt)
+            self.hangars.update(dt)
+            self.freight.update(dt)
             self.arms.update(dt)
             self.raid.update(dt)
             self.war.update(dt)
@@ -1547,6 +1648,7 @@ class Game(ShowBase):
         self.move_camera(dt)
         inside = (self.foot.mode == "cabin" or not self.foot.mode and CAMERAS[self.cam_i][0] in ("Cockpit", "Passenger")) and self.state != "title" and not self.crashed
         self.lens.update(inside)
+        self.crashcam.update(dt)
         self.cracked.show() if inside and self.plane.hurt["nose"] and CAMERAS[self.cam_i][0] == "Cockpit" else self.cracked.hide()
         eye = self.camera.getPos(self.render)
         self.world.sky.setPos(eye)
@@ -1573,7 +1675,7 @@ class Game(ShowBase):
         self.h_harm.setText("" if self.crashed else "\n".join("%s %s" % (words[k], "broken" if v > 1 else "cracked") for k, v in self.plane.hurt.items() if v))
         for t in (self.h_speed, self.h_height, self.h_power, self.h_keys):
             t.hide() if inside else t.show()
-        self.h_keys.setText("W faster   S slower   F flaps   G wheels   L lights   K air brakes   P autopilot   T time   U get up and walk   Esc settings")
+        self.h_keys.setText("W faster   S slower   F flaps   G wheels   L lights   K air brakes   P autopilot   T time   U get up and walk%s   Esc settings" % ("   I cargo   N door" if self.freight.fits() else ""))
         self.arms.signs(name if not self.crashed else "")
         self.raid.signs(name)
         self.war.signs(name)
