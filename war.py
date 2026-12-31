@@ -329,9 +329,6 @@ class War(Raid):
                 e.np.removeNode()
                 self.enemies.remove(e)
                 g.arms.targets.remove(e)
-            elif not e.falling and not g.crashed and (e.pos - g.pos).length() < e.size + 2:
-                e.blow()
-                g.break_part(random.choice(("left", "right", "nose")), 2, Vec3(g.pos))
         for f in list(self.friends):
             f.update(dt)
             if f.done:

@@ -3,6 +3,7 @@ import random
 
 from panda3d.core import Vec3, Vec4
 
+from clash import husk
 from raid import Enemy, Parachute
 
 
@@ -11,6 +12,7 @@ class Airliner(Enemy):
 
     def __init__(self, game, other):
         self.g, self.o = game, other
+        self.shape = other.plane
         self.size, self.falling, self.v, self.gone = other.plane.length * .34, False, Vec3(0), 0.0
         self.pos, self.np, self.smoke, self.t = Vec3(other.pos), None, 0.0, 0.0
 
@@ -39,6 +41,20 @@ class Airliner(Enemy):
             self.np.removeNode()
         self.np, self.falling = None, False
 
+    def struck(self):
+        """The player flew into it: the crash code took a copy, this one comes back later."""
+        o = self.o
+        o.plane.mend()
+        o.plane.root.hide()
+        o.lost, self.gone = 40.0, 1.0
+        if not o.ground:
+            self.jump()
+
+    def jump(self):
+        for k in range(7):
+            q = Parachute(self.g.raid, self.pos + Vec3(random.uniform(-26, 26), random.uniform(-26, 26), random.uniform(-9, 9)))
+            self.g.raid.chutes.append(q)
+
     def blow(self):
         g, o = self.g, self.o
         self.np = o.plane.root.copyTo(g.render)
@@ -54,9 +70,7 @@ class Airliner(Enemy):
             return
         self.h, self.p, self.r, self.speed = o.h, o.p, o.r, max(45, o.v)
         self.falling, self.done, self.t, self.smoke = True, False, 0.0, 0.0
-        for k in range(7):
-            q = Parachute(g.raid, self.pos + Vec3(random.uniform(-26, 26), random.uniform(-26, 26), random.uniform(-9, 9)))
-            g.raid.chutes.append(q)
+        self.jump()
         g.say("Airliner down!  Everybody jumped out with parachutes", 3)
 
 
@@ -64,14 +78,20 @@ class Parked:
     """A plane that stands at the airport."""
     enemy, raft, tough, own_words, still = False, False, 10, True, True
 
-    def __init__(self, game, np, x, y, z, length):
+    def __init__(self, game, np, x, y, z, length, model, box):
+        self.shape, self.box = husk(model, np), box
         self.g, self.np, self.pos, self.v, self.size, self.gone = game, np, Vec3(x, y, z), Vec3(0), length * .36, 0.0
+        self.away = False
         self.mended, self.smoke = game.world.mended, 0.0
 
     def update(self, t, dt):
         if self.gone > 0:
             if self.mended != self.g.world.mended:
                 self.gone = 0.0
+                self.np.show()
+                if self.away:
+                    self.g.world.put_solid(self.box)
+                self.away = False
                 self.np.clearColorScale()
                 self.np.setR(0)
                 return
@@ -81,6 +101,12 @@ class Parked:
                 k = random.uniform(.05, .15)
                 self.g.puff(Vec3(1, 1, 5), 4, (k, k, k, .55), 4, -.4, at=self.pos + Vec3(0, 0, 3))
         self.mended = self.g.world.mended
+
+    def struck(self):
+        self.gone, self.away = 1e9, True
+        self.shape.mend()
+        self.np.hide()
+        self.g.world.unsolid([self.box])
 
     def blow(self):
         self.gone = 1e9

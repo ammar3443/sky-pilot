@@ -8,7 +8,7 @@ import random
 from panda3d.core import NodePath, TextNode, TransparencyAttrib, Vec3
 
 import shaders
-from people import person
+from people import Body, person
 from shapes import GLASSY, MATT, METAL, Mesh, hexcol
 
 BLACK = hexcol("17181a", MATT)
@@ -596,17 +596,42 @@ class Cabin:
                         person(m, x, sy + .16, -.70, rnd, sitting=True)
                 for a in (-.245, .245):
                     m.box(x + a, sy + .26, -.50, .045, .42, .04, hexcol("3a3f47", MATT))
-        y0, y1 = rows[0] * step - .5, rows[-1] * step + .6
+        self.rows_begin, self.rows_end = rows[0] * step - .5, rows[-1] * step + .6
+        y0, y1 = self.back, self.front = self.rows_begin - 1.7, self.rows_end + 2.1
+        steel, dark, grey = hexcol("b9bec2", METAL), hexcol("23272c"), hexcol("a9aba8")
+        for a, b, s in ((self.rows_end, y1, 1), (y0, self.rows_begin, -1)):      # a kitchen, a way out and the last wall, front and back
+            mid = (a + b) / 2
+            for x, k in ((left, -1), (right, 1)):
+                m.box(x + k * .05, mid, 0, .10, b - a, 2.4, wall)
+                m.box(x - k * .02, mid + .1, -.16, .06, .86, 1.86, hexcol("ecebe6"))          # door to the outside
+                m.box(x - k * .06, mid + .1, -.30, .05, .50, .09, hexcol("c8352b"))
+                m.box(x - k * .055, mid + .1, .36, .02, .20, .26, hexcol("9fc4de", GLASSY))
+                m.box(x - k * .06, mid + .1, .86, .05, .44, .11, hexcol("2c9a4a"))
+            wy = b if s > 0 else a
+            m.box(1.5, wy - s * .03, 0, 4, .06, 2.4, wall)
+            m.box(1.5, wy - s * .08, -.12, .74, .05, 1.96, hexcol("d3d1c8"))                 # cockpit door, or the toilet
+            m.box(1.78, wy - s * .12, -.20, .05, .05, .16, steel)
+            m.box(1.5, wy - s * .115, .42, .16, .02, .10, hexcol("e0a526"))
+            for x in (.62, 2.42) if s < 0 else (2.86,):             # cupboards and a coffee machine
+                m.box(x, wy - s * .30, -.62, .78, .46, 1.1, grey)
+                m.box(x, wy - s * .30, -.05, .82, .50, .05, steel)
+                m.box(x, wy - s * .20, .62, .78, .28, .70, grey)
+                m.box(x - .18, wy - s * .26, .12, .22, .26, .30, dark)
+                m.box(x + .16, wy - s * .26, .06, .16, .16, .18, steel)
+                for q in (-.19, .19):
+                    m.box(x + q, wy - s * .535, -.62, .34, .012, .96, hexcol("c3c5c2"))
+                    m.box(x + q, wy - s * .55, -.30, .16, .02, .03, dark)
         long, mid = y1 - y0, (y0 + y1) / 2
         m.box(1.5, mid, low - .05, 4, long, .1, hexcol("3a4254", MATT))
         m.box(1.5, mid, high + .05, 4, long, .1, hexcol("e6e5df"))
         for s, x in ((-1, .15), (1, 2.85)):             # lockers for the bags
-            m.hexa([(x - .52, y0, .72), (x + .52, y0, .72), (x + .52, y1, .72), (x - .52, y1, .72)],
-                   [(x - .56, y0, 1.0), (x + .56, y0, 1.0), (x + .56, y1, 1.0), (x - .56, y1, 1.0)], hexcol("eceae4"))
+            a, b = self.rows_begin, self.rows_end
+            m.hexa([(x - .52, a, .72), (x + .52, a, .72), (x + .52, b, .72), (x - .52, b, .72)],
+                   [(x - .56, a, 1.0), (x + .56, a, 1.0), (x + .56, b, 1.0), (x - .56, b, 1.0)], hexcol("eceae4"))
             for k in rows:
-                m.box(x - s * .53, k * step + .3, .86, .02, .02, .24, hexcol("9a9a94"))
-        for y in (y0, y1):
-            m.box(1.5, y, 0, 4, .06, 2.3, wall)
+                y = k * step + .3           # the gap between two lockers
+                m.hexa([(x - s * .515, y, .73), (x - s * .523, y, .73), (x - s * .523, y + .015, .73), (x - s * .515, y + .015, .73)],
+                       [(x - s * .555, y, .99), (x - s * .563, y, .99), (x - s * .563, y + .015, .99), (x - s * .555, y + .015, .99)], hexcol("9a9a94"))
         m.node(self.root)
         g = Mesh()
         for x in (.86, 2.14):
@@ -615,6 +640,10 @@ class Cabin:
         lights.setShaderInput("look", (4, 0, 0, 0))
         self.root.setShaderInput("look", (0, 0, 0, 1))
         self.root.setZ(-.07)
+        self.crew = [Body(self.root, k, "crew") for k in (0, 0)]      # flight attendants
+        for q, (x, y, h) in zip(self.crew, ((2.55, self.rows_end + .55, 75), (.30, self.rows_begin - .55, -100))):
+            q.root.setPosHprScale(x, y, low, h, 0, 0, .97, .97, .97)
+            q.legs[0].setP(0)
         self.signs = []
         for k in (0, 2, 4):
             t = TextNode("sign")
@@ -629,6 +658,11 @@ class Cabin:
         self.root.hide()
 
     def update(self, g):
+        for k, q in enumerate(self.crew):       # they breathe, look around and wave when you come close
+            hello = g.foot.mode == "cabin" and abs(g.foot.y - q.root.getY()) < 2.2
+            q.body.setH(math.sin(g.t * .5 + k * 2) * 9)
+            q.arms[1].setP(q.arms[1].getP() + ((155 if hello else 4) - q.arms[1].getP()) * .12)
+            q.arms[1].setR(math.sin(g.t * 9) * 16 if hello else 0)
         on = g.sign or g.ground or g.above < 120
         for s in self.signs:
             s.setColorScale(*((1, .75, .2) if on else (.25, .25, .25)), 1)

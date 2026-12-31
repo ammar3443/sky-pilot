@@ -15,7 +15,7 @@ from world import NO_SHADOW
 Z = GROUND
 WHITE, STEEL, DARK = hexcol("dfe3e6"), hexcol("9aa3ad", METAL), hexcol("2c3036")
 # gate: middle line, the kind of plane that stands there, where the middle of the plane is
-GATES = [(-230, B787, 122), (-140, A380, 118), (-50, B737, 122), (40, A320, 122)]
+GATES = [(-230, B737, 126), (-140, A380, 118), (-50, B737, 122), (40, A320, 122)]
 
 
 class Trip:
@@ -130,7 +130,7 @@ class Other:
         elif self.s > trip.long - 60:
             stop = trip.long
             if trip.long - self.s < .4:         # at the gate again: passengers get off and on
-                self.s, self.v, self.wait = 0.0, 0.0, 45
+                self.s, self.v, self.wait = 0.0, 0.0, 75 if self.plane.name.startswith("C-130") else 45
                 self.passed.clear()
                 return
         if self.ground and (self.wait > 0 or up < 1 and self.blocked()):
@@ -255,6 +255,93 @@ class Gate:
         self.cab.setPos(self.shift * 1.2, self.shift * 2.4, 0)
 
 
+class Parking:
+    """Gate 1 is kept free for the player. Roll up to it and the plane is guided in; then the walkway comes to the door."""
+    STOP = 140.0            # here the nose has to be
+
+    def __init__(self, airport):
+        self.a, self.g, self.y = airport, airport.g, GATES[0][0]
+        self.parked, self.leaving = False, False
+        self.words = None
+        m = Mesh()
+        gold = hexcol("ffd21e", MATT)
+        m.box(self.STOP, self.y, Z + .09, .9, 9, .03, gold)
+        for k in range(9):                  # an arrow of paint that leads in
+            x = 78 + k * 6.6
+            for s in (-1, 1):
+                m.hexa([(x, self.y + s * .1, Z + .08), (x + .8, self.y + s * .1, Z + .08), (x - 1.0, self.y + s * 2.4, Z + .08), (x - 1.8, self.y + s * 2.4, Z + .08)],
+                       [(x, self.y + s * .1, Z + .10), (x + .8, self.y + s * .1, Z + .10), (x - 1.0, self.y + s * 2.4, Z + .10), (x - 1.8, self.y + s * 2.4, Z + .10)], gold)
+        m.node(airport.root, "stand")
+        t = TextNode("stand")
+        if self.g.font:
+            t.setFont(self.g.font)
+        t.setText("PARK HERE")
+        t.setAlign(TextNode.ACenter)
+        t.setTextColor(1, .82, .12, 1)
+        np_ = airport.root.attachNewNode(t)
+        np_.setPosHprScale(100, self.y + 7.5, Z + .12, -90, -90, 0, 3.2, 3.2, 3.2)
+        np_.setShaderOff(5)
+
+    def update(self, dt):
+        g = self.g
+        if self.words is None:
+            self.words = g.text(g.aspect2d, 0, .60, .055, TextNode.ACenter, (1, .82, .12, 1))
+        if g.state != "fly" or g.crashed or not g.ground or g.foot.mode:
+            self.words.setText("")
+            if g.crashed or not g.ground:
+                self.parked = False
+            return
+        a = math.radians(g.h)
+        nose = g.pos + Vec3(-math.sin(a), math.cos(a), 0) * g.plane.length * .5
+        left, off = self.STOP - nose.x, nose.y - self.y
+        turn = (g.h + 90 + 180) % 360 - 180     # 0: looking straight at the terminal
+        if self.parked:
+            self.words.setText("")
+            if g.throttle < .1 and g.speed < 1.5:       # stand still, with the last bit of power gone
+                g.throttle = g.power = g.speed = 0.0
+            if abs(left) > 2.5 or abs(off) > 6:
+                self.parked, self.leaving = False, True
+            return
+        if self.leaving:            # let the plane go: guide it again only after it has been away
+            self.words.setText("")
+            self.leaving = math.hypot(g.pos.x - 110, g.pos.y - self.y) < 95
+            return
+        if -2 < left < 110 and g.pos.x > 28 and abs(off) < 32 and abs(turn) < 80 and g.speed < 22:
+            aim = max(-24, min(24, off * 3.2))          # guided in: turn to the line and slow down in time
+            g.h += max(-42 * dt, min(42 * dt, -aim - turn)) * min(1, g.speed / 2)
+            if abs(turn) > 20 or abs(off) > left * .5:
+                g.speed = min(g.speed, max(4, g.speed - 14 * dt))
+            g.speed = min(g.speed, math.sqrt(max(0, left) * 2.4) + .25)
+            self.words.setText("Gate 1:  %d m" % max(0, round(left)))
+            if left < .5 and abs(off) < 5:
+                self.park()
+        elif g.speed > .5 and abs(g.pos.x - 60) < 130 and abs(g.pos.y) < 800 and g.speed < 32:
+            to = Vec3(72, self.y, 0) - g.pos
+            side = (math.degrees(math.atan2(-to.x, to.y)) - g.h + 180) % 360 - 180
+            self.words.setText("Gate 1  %d m  %s" % (to.xy.length(), "<" if side > 25 else ">" if side < -25 else "^") if to.xy.length() > 40 else "Turn to the terminal, to the yellow arrows")
+        else:
+            self.words.setText("")
+
+    def park(self):
+        g, a = self.g, self.a
+        self.parked = True
+        g.speed = g.throttle = g.power = 0
+        self.words.setText("")
+        g.play("chime", .8)
+        if hasattr(g.plane, "show_cabin"):
+            old = a.gates[0]
+            for np_ in [old.np, old.cab] + old.signs:
+                np_.removeNode()
+            a.gates[0] = gate = Gate(a.root, 1, self.y, type(g.plane), self.STOP - g.plane.length / 2, g.font)
+            gate.shift = 1.0
+            for w in a.riders:
+                w.set_path(gate.path)
+                w.at = random.uniform(0, sum(w.long))
+            g.say("Parked at Gate 1!  The passengers are getting off", 4)
+        else:
+            g.say("Parked at Gate 1!  Press U to get out", 4)
+
+
 class Airport:
     def __init__(self, game):
         self.g = game
@@ -301,6 +388,10 @@ class Airport:
         for k, gate in enumerate(self.gates):
             for i in range(5):
                 self.walkers.append(Walker(self.root, gate.path, k * 10 + i, bag=i % 2 == 0))
+        self.riders = self.walkers[:5]
+        for w in self.riders:
+            w.root.hide()
+        self.parking = Parking(self)
         for k, (y, kind, px) in enumerate(GATES):       # crew in orange round the planes
             r, n = kind.R + 5, px + kind.length * .5
             self.walkers.append(Walker(self.root, [(n + 6, y - 8, Z), (n + 3, y - 14, Z), (px + 4, y - r - 6, Z), (n - 2, y - r - 8, Z)], 90 + k, True))
@@ -333,7 +424,7 @@ class Airport:
                       (x, -2400, 78, 46), (x, -2040, 18, 42), (x, -1900, 2.2, 40), (x, -1840, 0, 38), (x, -1600, 0, 24), (x, -1330, 0, 11), (-1296, -1256, 0, 7),
                       (-1284, -1240, 0, 6), (-1262, -1240, 0, 6), (-1246, -1254, 0, 6), (-1240, -1290, 0, 8), (-1240, -1370, 0, 5), (-1234, -1394, 0, 3), (-1222, -1400, 0, 2)]])
         air = {"x": x, "hold": (-1240, -1500), "off": -1000, "final": -2900, "down": -1840, "ends": (-2000, -800)}
-        self.others.append(Other(self, Cargo, 8, base, 0.0, air, 25))
+        self.others.append(Other(self, Cargo, 8, base, 0.0, air, 60))
         self.showing = True
 
     def _train(self, path, colour, start):
@@ -375,12 +466,16 @@ class Airport:
                 near = (o.pos - g.pos).length() < 1500
                 if near and o.lost <= 0:
                     o.plane.animate(t, dt, o)
+        self.parking.update(dt)
         eye = g.camera.getPos(g.render)
         if abs(eye.x - 130) > 900 or abs(eye.y) > 1300:
             return
         for k, gate in enumerate(self.gates):
             o = self.others[k - 2] if k >= 2 else None
-            gate.update(dt, not o or (g.others and o.s < .5 and o.wait > 8))
+            gate.update(dt, self.parking.parked and hasattr(g.plane, "show_cabin") if k == 0 else not o or (g.others and o.s < .5 and o.wait > 8))
+        out = self.parking.parked and self.gates[0].shift < .05 and hasattr(g.plane, "show_cabin")
+        for w in self.riders:
+            w.root.show() if out else w.root.hide()
         for w in self.walkers:
             w.update(t, dt)
         for train in self.trains:
@@ -396,18 +491,3 @@ class Airport:
                 u = min(1, d / n)
                 np_.setPos(ax + (bx - ax) * u, ay + (by - ay) * u, Z)
                 np_.setH(-math.degrees(math.atan2(bx - ax, by - ay)))
-
-    def hit(self, p):
-        """Is this point inside one of the other planes?"""
-        if not self.showing:
-            return False
-        for o in self.others:
-            if o.lost > 0 or (o.pos - p).lengthSquared() > 1600:
-                continue
-            q, n = o.plane.root.getRelativePoint(self.g.render, Point3(p)), o.plane
-            r = getattr(n, "R", 1.5)
-            if abs(q.y) < n.length / 2 and abs(q.x) < r * 1.05 and -n.wheel < q.z < r * 1.3:
-                return True
-            if abs(q.x) < n.span and abs(q.y + abs(q.x) / n.span * n.sweep) < 4 and abs(q.z) < 1.3:
-                return True
-        return False

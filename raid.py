@@ -4,6 +4,7 @@ import random
 
 from panda3d.core import LineSegs, Point2, Point3, TextNode, Vec3
 
+from clash import husk
 from fleet import HANGAR
 from shapes import MATT, Mesh, hexcol
 from weapons import Boom
@@ -24,6 +25,7 @@ class Enemy:
     def __init__(self, raid, model, pos, h):
         self.raid, self.g = raid, raid.g
         self.np = model.copyTo(self.g.render)
+        self.shape = husk(model.getPythonTag("plane"), self.np)
         self.pos, self.h, self.p, self.r, self.speed = Vec3(pos), h, 0.0, 0.0, 65.0
         self.v, self.size, self.gone = Vec3(0), 6.5, 0.0
         self.falling = self.done = False
@@ -41,6 +43,12 @@ class Enemy:
     def blow(self):
         """Shot down: it burns, spins and falls."""
         self.gone, self.falling, self.t = 1e9, True, 0.0
+        self.raid.shot_down(self)
+
+    def struck(self):
+        """Another plane flew into it. The pieces fly on by themselves."""
+        self.gone, self.falling, self.done = 1e9, True, True
+        self.np.hide()
         self.raid.shot_down(self)
 
     def update(self, dt):
@@ -116,6 +124,8 @@ class Enemy:
 
     def fall(self, dt):
         g = self.g
+        if self.done:
+            return
         self.p += (-52 - self.p) * min(1, dt * .7)
         self.r += self.whirl * dt
         self.speed = min(95, self.speed + 9 * dt)
@@ -168,6 +178,7 @@ def make_model(game, name, paint, stripe):
     m.node(p.shell)
     p.root.flattenStrong()
     p.root.detachNode()
+    p.root.setPythonTag("plane", p)
     return p.root
 
 
@@ -331,9 +342,6 @@ class Raid:
                 e.np.removeNode()
                 self.enemies.remove(e)
                 g.arms.targets.remove(e)
-            elif not e.falling and not g.crashed and (e.pos - g.pos).length() < 9:     # bumped into each other
-                e.blow()
-                g.break_part(random.choice(("left", "right", "nose")), 2, Vec3(g.pos))
         big = min(7.5, 3 + g.plane.span * .35)
         for s in list(self.bullets):
             np, v, left, _ = s

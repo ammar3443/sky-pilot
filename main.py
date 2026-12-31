@@ -5,7 +5,8 @@ import os
 import random
 import sys
 
-import numpy as np
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")      # else numpy sets aside 400 MB that a game never needs
+import numpy as np  # noqa: E402
 from panda3d.core import (AntialiasAttrib, BitMask32, CardMaker, ClockObject, Filename, FrameBufferProperties,
                           GraphicsOutput, GraphicsPipe, KeyboardButton, LineSegs, LColor, LMatrix4f, MouseButton, NodePath, OrthographicLens,
                           PerspectiveLens, Camera, Point2, Point3, SamplerState, TextNode, Texture,
@@ -47,6 +48,11 @@ from civil import Airliner, Parked  # noqa: E402
 from shapes import Mesh, hexcol  # noqa: E402
 from town import Town  # noqa: E402
 from weapons import Arms  # noqa: E402
+import clash  # noqa: E402
+from cargo import Loading  # noqa: E402
+from crowd import Crowd  # noqa: E402
+from foot import EYE, Foot  # noqa: E402
+from shelf import Shelf  # noqa: E402
 from war import War  # noqa: E402
 from world import NO_SHADOW, World  # noqa: E402
 
@@ -116,6 +122,7 @@ class Game(ShowBase):
         self._room()
         self.plane, self.inside, self.plane_i, self.cam_i = None, None, 0, 0
         self.bits, self.tour, self.wreck = [], 0, None
+        self.smashed = []           # other planes that the player flew into
         self.loose, self.shake, self.scene_at, self.watch_from = [], 0.0, None, None
         self.light_up(0)
         self.crashes, self.others, self.old_mouse, self.came_from = True, True, 0, "title"
@@ -130,15 +137,28 @@ class Game(ShowBase):
         self.airport = Airport(self)
         self.cabin = Cabin(self.room, self.font)
         self.town = Town(self)
+        self.crowd = Crowd(self)
+        self.cargo = []             # filled when the parked planes are ready
+        self.foot = Foot(self)
         self.arms = Arms(self)
         self.raid = Raid(self)
         self.war = War(self)
+        giant = Parked(self, *next(q for q in self.parked if q[5].name.startswith("C-5")))
+        self.parked = [q for q in self.parked if q[5] is not giant.shape and not q[5].name.startswith("C-5")]
+        army = self.airport.others[2]
+        self.arms.targets.append(giant)
+        self.cargo.append(Loading(self, giant.pos.x + 16.2, giant.pos.y, GROUND + .08, -90, 2.95, 2.3, lambda: giant.gone <= 0))
+        at = army.trip.at(0)
+        self.cargo.append(Loading(self, at[0] - 6.2, at[1], self.world.height(at[0], at[1]) + .08, 90, 1.45, 1.55,
+                                  lambda: self.others and army.lost <= 0 and army.s < .5 and army.wait > 7))
         self.arms.targets += [Airliner(self, o) for o in self.airport.others] + [Parked(self, *q) for q in self.parked]
         self.lens = Lens(self)
         self._glass()
         self.state = "title"
         self.choose_plane(FIRST)
         self.show_title(True)
+        self.shelf = Shelf(self)
+        self.greet = False          # the real game starts with the title and its logo
         self.wait_text.removeNode()
 
         for key, fn in (("space", self.on_space), ("enter", self.on_space), ("escape", self.on_escape),
@@ -148,7 +168,7 @@ class Game(ShowBase):
                         ("g", lambda: self.press("gear")), ("f", lambda: self.press("flaps")), ("l", lambda: self.press("lights")),
                         ("e", lambda: self.press("engine")), ("b", lambda: self.press("brake")), ("p", lambda: self.press("pilot")), ("n", self.on_nose), ("k", lambda: self.press("spoilers")),
                         ("arrow_left", lambda: self.pick(-1)), ("arrow_right", lambda: self.pick(1)),
-                        ("tab", self.pick_group), ("q", self.on_raid), ("j", self.on_war), ("arrow_up", lambda: self.pick_colour(1)), ("arrow_down", lambda: self.pick_colour(-1)),
+                        ("tab", self.pick_group), ("q", self.on_raid), ("j", self.on_war), ("u", self.foot.switch), ("wheel_up", lambda: self.shelf.scroll(-1)), ("wheel_down", lambda: self.shelf.scroll(1)), ("arrow_up", lambda: self.pick_colour(1)), ("arrow_down", lambda: self.pick_colour(-1)),
                         ("mouse1", self.on_click), ("mouse1-up", self.on_release)):
             self.accept(key, fn)
         for i in range(len(CAMERAS)):
@@ -202,7 +222,7 @@ class Game(ShowBase):
             r.setShaderInput(name, value)
         for name, value in (("look", (0, 0, 0, 0)), ("box", (0, 0, 1, 1)), ("belly", Vec3(1)), ("camPos", Vec3(0)), ("time", 0.0),
                             ("decalTex", white), ("harm", (0, 0, 0, 0)), ("cuts", (1e4, 1e4, 1e4, 1e4)), ("frame", (0, 1, 1, 0)), ("flex", 0.0),
-                            ("bodyMat", LMatrix4f.identMat()), ("wound0", Vec4(0)), ("wound1", Vec4(0)), ("wound2", Vec4(0)), ("noiseTex", tex("noise.png")), ("reliefTex", tex("relief.png", repeat=False)),
+                            ("bodyMat", LMatrix4f.identMat()), ("wound0", Vec4(0)), ("wound1", Vec4(0)), ("wound2", Vec4(0)), ("burn", Vec4(0)), ("noiseTex", tex("noise.png")), ("reliefTex", tex("relief.png", repeat=False)),
                             ("groundTex", tex("ground.jpg", repeat=False, aniso=16))):
             r.setShaderInput(name, value)
         # the shadow camera looks down from the sun at the area round the plane
@@ -296,7 +316,7 @@ class Game(ShowBase):
             self.sun_lens.setNearFar(10, 4600)
         cam, step = self.sun_cam, reach * 2 / self.shadow_size
         cam.setPos(0, 0, 0)
-        p = cam.getRelativePoint(self.render, Point3(self.pos))     # move in whole pixels so shadows do not shimmer
+        p = cam.getRelativePoint(self.render, Point3(self.foot.pos if self.foot.mode == "outside" else self.pos))     # move in whole pixels so shadows do not shimmer
         p = Point3(round(p.x / step) * step, p.y - 900, round(p.z / step) * step)
         cam.setPos(self.render.getRelativePoint(cam, p))
         self.render.setShaderInput("shadowMat", self.render.getMat(cam) * self.sun_lens.getProjectionMat())
@@ -316,7 +336,7 @@ class Game(ShowBase):
         self.room.setShaderInput("shoreTex", shore)
         self.room.setAntialias(AntialiasAttrib.MMultisample)
         self.room_lens = PerspectiveLens()
-        self.room_lens.setNearFar(.03, 12)
+        self.room_lens.setNearFar(.03, 24)
         self.room_cam = self.room.attachNewNode(Camera("room", self.room_lens))
         self.room_view = self.win.makeDisplayRegion()
         self.room_view.setSort(5)
@@ -326,8 +346,8 @@ class Game(ShowBase):
 
     def _park_planes(self):
         by = {c.__name__: c for c in HANGAR}
-        rows = [("B787", 122, -230, -90, 0), ("A380", 118, -140, -90, 1), ("Legacy", 100, 150, 180, 12), ("Falcon", -1206, -1290, 80, 6), ("Trainer", 98, 300, 200, 4),
-                ("Fighter", -1200, -1480, 80, 6), ("Fighter", -1200, -1430, 80, 6), ("Bomber", -1212, -1330, 90, 7), ("Galaxy", 108, 455, 90, 6)]
+        rows = [("A380", 118, -140, -90, 1), ("Legacy", 100, 150, 180, 12), ("Falcon", -1206, -1290, 80, 6), ("Trainer", 98, 300, 200, 4),
+                ("Fighter", -1200, -1480, 80, 6), ("Fighter", -1200, -1430, 80, 6), ("Bomber", -1212, -1330, 90, 7), ("Galaxy", 108, 455, -90, 6)]
         self.parked = []
         for name, x, y, h, colour in rows:
             p = by[name](self.render, self.tex)
@@ -336,12 +356,14 @@ class Game(ShowBase):
                 np.removeNode()
             for np in p.flames + [d for _, d in p.props if d]:
                 np.removeNode()
+            if name == "Galaxy":            # its nose is open: cargo goes in
+                p.nose.setP(78)
+            p.root.flattenStrong()
             p.root.setPos(x, y, GROUND + p.wheel)
             p.root.setH(h)
-            p.root.flattenStrong()
             across, along = (p.length / 2, p.span) if abs(math.sin(math.radians(h))) > .7 else (p.span, p.length / 2)
-            self.parked.append((p.root, x, y, GROUND + p.wheel, p.length))
-            self.world.solid(x, y, GROUND, GROUND + p.wheel * 1.7, across * .9, along * .9, "a parked plane")
+            box = self.world.solid(x, y, GROUND, GROUND + p.wheel * 1.7, across * .9, along * .9, "a parked plane")
+            self.parked.append((p.root, x, y, GROUND + p.wheel, p.length, p, box))
 
     def _sounds(self):
         names = ("engine", "jet", "pop", "ring", "boing", "win", "crash", "splash", "click", "chime",
@@ -440,6 +462,8 @@ class Game(ShowBase):
             self.show_menu()
 
     def open_menu(self):
+        if self.shelf.open:
+            self.shelf.show(False)
         self.came_from, self.state = self.state, "pause"
         self.title.hide()
         self.pause.show()
@@ -459,20 +483,25 @@ class Game(ShowBase):
                 self.show_menu()
 
     def show_title(self, on):
-        self.title.show() if on else self.title.hide()
+        self.title.show() if on and not (hasattr(self, "shelf") and self.shelf.open) else self.title.hide()
         for n in self.hud_nodes:
             n.hide() if on else n.show()
         p = self.plane
         self.t_plane.setText("<    %s    >" % p.name)
         self.t_group.setText("%s   %d of %d" % (p.group, self.plane_i + 1, len(HANGAR)))
-        self.t_colour.setText("Left and right: pick a plane      TAB: next kind      Up and down: %s (%s)" % (
+        self.t_colour.setText("H or click: all planes      Left and right: next plane      Up and down: %s (%s)" % (
             "airline" if p.airline else "colour", p.paint_names()[self.paint]))
         self.t_crash.setText("Crashes are %s (press X to change)" % ("ON" if self.crashes else "OFF: you just bounce"))
 
     # ---------- keys and buttons ----------
 
     def on_space(self):
-        if self.state == "title":
+        if self.state == "title" and self.greet:
+            self.greet = False
+            self.shelf.show(True)
+        elif self.state == "title":
+            if self.shelf.open:
+                self.shelf.show(False)
             self.state = "fly"
             if self.war.on and not (self.plane.guns or self.plane.missile_at or self.plane.bomb_at):
                 self.war.stop()             # you cannot fight a war in an airliner
@@ -492,6 +521,9 @@ class Game(ShowBase):
             self.state = self.came_from
             if self.state == "title":
                 self.show_title(True)
+        elif self.shelf.open:
+            self.greet = True
+            self.shelf.show(False)
         else:
             self.userExit()
 
@@ -515,13 +547,17 @@ class Game(ShowBase):
     def pick(self, step):
         if self.state == "pause":
             self.menu_key(0, step)
-        if self.state == "title":
+        if self.state == "title" and self.shelf.open:
+            self.shelf.move(step)
+        elif self.state == "title":
             self.choose_plane((self.plane_i + step) % len(HANGAR))
             self.show_title(True)
 
     def pick_group(self):
         """TAB jumps to the next kind of plane."""
-        if self.state == "title":
+        if self.state == "title" and self.shelf.open:
+            self.shelf.tab()
+        elif self.state == "title":
             here = [i for i in GROUPS if i <= self.plane_i][-1]
             self.choose_plane(GROUPS[(GROUPS.index(here) + 1) % len(GROUPS)])
             self.show_title(True)
@@ -529,7 +565,9 @@ class Game(ShowBase):
     def pick_colour(self, step):
         if self.state == "pause":
             self.menu_key(step, 0)
-        if self.state == "title":
+        if self.state == "title" and self.shelf.open:
+            self.shelf.move(-step * 4)
+        elif self.state == "title":
             self.paint = (self.paint + step) % len(self.plane.paint_names())
             self.plane.set_paint(self.paint)
             self.show_title(True)
@@ -552,12 +590,17 @@ class Game(ShowBase):
             self.state = "title"
             self.reset()
             self.show_title(True)
+            self.shelf.show(True)
+        elif self.state == "title":
+            self.shelf.show(not self.shelf.open)
 
     def next_camera(self):
         i = (self.cam_i + 1) % len(CAMERAS)
         self.set_camera(0 if CAMERAS[i][0] == "Passenger" and not self.plane.airline else i)
 
     def set_camera(self, i):
+        if self.foot.mode:
+            return
         if CAMERAS[i][0] == "Passenger" and not self.plane.airline:
             self.say("Only airliners carry passengers", 1.8)
         elif self.state != "title":
@@ -573,7 +616,7 @@ class Game(ShowBase):
 
     def press(self, what):
         """A control in the cockpit, by mouse or by key."""
-        if self.state != "fly" or self.crashed:
+        if self.state != "fly" or self.crashed or self.foot.mode and what != "pilot":
             return
         self.play("click", .8)
         if what == "engine":
@@ -640,7 +683,7 @@ class Game(ShowBase):
     def pointed_at(self):
         """Which cockpit control is under the mouse?"""
         mw = self.mouseWatcherNode
-        if self.state != "fly" or CAMERAS[self.cam_i][0] != "Cockpit" or not mw or not mw.hasMouse():
+        if self.state != "fly" or self.foot.mode or CAMERAS[self.cam_i][0] != "Cockpit" or not mw or not mw.hasMouse():
             return None
         mx, my, wide = mw.getMouseX(), mw.getMouseY(), self.camLens.getAspectRatio()
         best, found = 1.0, None
@@ -659,6 +702,13 @@ class Game(ShowBase):
         if self.state == "pause":
             self.menu_mouse(True)
             return
+        if self.state == "title" and self.mouseWatcherNode and self.mouseWatcherNode.hasMouse():
+            if self.shelf.open:
+                self.shelf.click(self.mouseWatcherNode.getMouseX(), self.mouseWatcherNode.getMouseY())
+            else:
+                self.greet = False
+                self.shelf.show(True)
+            return
         found = self.pointed_at()
         if found == "throttle":
             self.grab = (self.mouseWatcherNode.getMouseY(), self.throttle)
@@ -676,7 +726,7 @@ class Game(ShowBase):
         if not mw or not mw.hasMouse():
             return
         m = (mw.getMouseX(), mw.getMouseY())
-        name = CAMERAS[self.cam_i][0]
+        name = "On foot" if self.foot.mode else CAMERAS[self.cam_i][0]
         held = mw.isButtonDown(MouseButton.one()) or mw.isButtonDown(MouseButton.three())
         if isinstance(self.grab, tuple):
             self.throttle = max(0, min(1, self.grab[1] + (m[1] - self.grab[0]) * 1.6))
@@ -704,14 +754,16 @@ class Game(ShowBase):
             self.wreck.remove()
             self.wreck = None
             self.render.setShaderInput("fire", Vec4(0, 0, 0, 0))
-        for q in self.loose:
+        for q in self.loose + self.smashed:
             q.remove()
+        self.smashed = []
         self.loose, self.shake, self.scene_at, self.watch_from = [], 0.0, None, None
         self.plane.mend()
         if hasattr(self, "arms"):
             self.arms.clear()
             self.raid.again()
             self.war.again()
+            self.foot.drop()
         self.sore, self.leak, self.roll_speed, self.may_back = {}, 0.0, 0.0, False
         x, y = self.war.start if hasattr(self, "war") and self.war.on else START
         self.pos = Vec3(x, y, GROUND + self.plane.wheel)
@@ -730,6 +782,10 @@ class Game(ShowBase):
         self.plane.gear_up = 0.0
 
     def held(self, *names):
+        """Is one of these keys down? Nobody touches the controls while the pilot walks around."""
+        return not self.foot.mode and self.down(*names)
+
+    def down(self, *names):
         for n in names:
             if self.fake.get(n):
                 return True
@@ -996,15 +1052,21 @@ class Game(ShowBase):
         root = self.plane.root
         root.setPos(self.pos)
         root.setHpr(self.h, self.p, self.r)
+        meet = clash.touch(self, 1 / 60)
+        if meet:
+            clash.crash(self, meet, rolling)
+            return
         for i, q in enumerate(self.plane.hit_points()):
             p = self.render.getRelativePoint(root, Point3(*q))
-            hit = self.world.hit(p.x, p.y, p.z) or ("another plane" if self.airport.hit(p) else None)
+            hit = self.world.hit(p.x, p.y, p.z)
+            if hit == "a parked plane" and any(getattr(t, "box", None) is self.world.last and t.gone <= 0 for t in self.arms.targets):
+                hit = None                  # its real shape counts, not the box round it
             if not hit and not rolling and self.bounce <= 0:
                 g = self.world.ground(p.x, p.y)
                 if p.z < g - 1.0 and g > 0 and self.world.slope(p.x, p.y) > .2:
                     hit = "the mountain" if g > 120 else "a hill"
             else:
-                if hit and not (hit == "another plane" or hit in ("the mountain", "a hill")):
+                if hit and hit not in ("the mountain", "a hill"):
                     thing = self.world.last
                     self.strike(hit, i, p, thing, rolling)
                     if self.crashed or rolling:
@@ -1193,6 +1255,11 @@ class Game(ShowBase):
             name, fov = "Spin around", 58
             far = max(34, far * 1.75)
             self.spin_up = max(self.spin_up, 13)
+        stroll = self.foot.mode == "cabin" and self.state != "title"
+        if stroll:
+            name, fov = "Passenger", 62
+        elif self.foot.mode:
+            name, fov = "On foot", 56
         seat = name == "Passenger"
         plane.show_inside(name == "Cockpit")
         if hasattr(plane, "show_cabin") and name != "Cockpit":
@@ -1206,12 +1273,22 @@ class Game(ShowBase):
         self.camLens.setNearFar(.35 if name in ("Cockpit", "Passenger", "Wing", "Nose", "Tail", "Wheels", "Front") else 1.2, 17000)
         a = math.radians(self.h)
         fwd = Vec3(-math.sin(a), math.cos(a), 0)
+        if self.foot.camera(dt):
+            return
         at, look = plane.camera_spot(name)
         if room:
             if cam.getParent() != plane.root:
                 cam.reparentTo(plane.root)
             turn, tip = (100 + self.look_h, -10 + self.look_p) if seat else (self.look_h, -8 + self.look_p)
             cam.setPos((Vec3(*(-plane.R * .72, plane.chord * .30 + plane.L * .02, plane.R * .30)) if seat else Vec3(*plane.eye) + self.head))
+            self.room_cam.setPos(0, 0, 0)
+            if stroll:                      # walking through the cabin
+                f, seat_y = self.foot, plane.chord * .30 + plane.L * .02
+                bob = abs(math.sin(f.phase)) * .025
+                fit = min(1, (plane.L / 2 - 2.5 - seat_y) / max(1, self.cabin.front))
+                self.room_cam.setPos(f.x, f.y, EYE + bob)
+                cam.setPos(max(-plane.R * .8, min(plane.R * .8, -plane.R * .72 + f.x)), seat_y + f.y * fit, plane.R * .30 + .34 + bob)
+                turn, tip = f.h + self.look_h, -4 + self.look_p
             tip += math.sin(self.t * 67) * self.shake * 1.6
             turn += math.sin(self.t * 53) * self.shake
             cam.setHpr(turn, tip, 0)
@@ -1259,6 +1336,13 @@ class Game(ShowBase):
             spot = aim + Vec3(math.sin(s) * math.cos(u), math.cos(s) * math.cos(u), math.sin(u)) * far
             if name == "Title":
                 aim -= Vec3(0, 0, far * .11)
+                if self.shelf.open:         # the plane stands in the right half, next to the list
+                    v = aim - spot
+                    side = Vec3(-v.y, v.x, 0)
+                    side.normalize()
+                    spot -= v * .70
+                    move = side * v.length() * 1.70 * math.tan(math.radians(self.camLens.getHfov() / 2)) * .53 + Vec3(0, 0, -far * .22)
+                    aim, spot = aim + move, spot + move
         else:
             if self.flyby is None or (self.flyby - self.pos).length() > 190 + far:
                 side = Vec3(fwd.y, -fwd.x, 0)
@@ -1294,6 +1378,9 @@ class Game(ShowBase):
             if self.state == "fly":
                 self.mouse_moves(dt)
                 self.fly(dt)
+                self.foot.update(dt)
+            else:
+                self.shelf.update(dt)
             self.arms.update(dt)
             self.raid.update(dt)
             self.war.update(dt)
@@ -1303,6 +1390,11 @@ class Game(ShowBase):
             self.shake *= max(0, 1 - dt * 2.2)
             for q in self.loose:
                 q.update(dt)
+            for q in list(self.smashed):
+                q.update(dt)
+                if q.t > 45:
+                    q.remove()
+                    self.smashed.remove(q)
             for q in self.world.ruins:
                 q.update(dt)
             self.update_scene(dt)
@@ -1447,10 +1539,13 @@ class Game(ShowBase):
         self.plane.animate(self.t, dt, self)
         self.airport.update(self.t, dt)
         self.town.update(self.t, dt)
+        self.crowd.update(self.t, dt)
+        for q in self.cargo:
+            q.update(dt)
         self.storm(dt)
         self.extras(dt)
         self.move_camera(dt)
-        inside = CAMERAS[self.cam_i][0] in ("Cockpit", "Passenger") and self.state != "title" and not self.crashed
+        inside = (self.foot.mode == "cabin" or not self.foot.mode and CAMERAS[self.cam_i][0] in ("Cockpit", "Passenger")) and self.state != "title" and not self.crashed
         self.lens.update(inside)
         self.cracked.show() if inside and self.plane.hurt["nose"] and CAMERAS[self.cam_i][0] == "Cockpit" else self.cracked.hide()
         eye = self.camera.getPos(self.render)
@@ -1465,18 +1560,20 @@ class Game(ShowBase):
             self.t_go.setScale(.085 + .005 * math.sin(self.t * 4))
             return
         name = CAMERAS[self.cam_i][0]
-        self.h_cam.setText("%d  %s" % (self.cam_i + 1, name))
-        self.h_hint.setText({"Cockpit": "Click the controls. Drag to look around", "Passenger": "Drag to look around the cabin", "Spin around": "Drag the mouse to turn"}.get(name, "C or 1-9 and 0 change camera"))
+        if self.foot.mode:
+            name = "On foot"
+        self.h_cam.setText("%d  %s" % (self.cam_i + 1, name) if not self.foot.mode else name)
+        self.h_hint.setText({"Cockpit": "Click the controls. Drag to look around", "Passenger": "Drag to look around the cabin", "Spin around": "Drag the mouse to turn"}.get(name, "" if self.foot.mode else "C or 1-9 and 0 change camera"))
         self.h_speed.setText("Speed  %d" % round(self.speed * 1.944))
         self.h_height.setText("Height  %d" % round(max(0, self.above)))
         self.h_power.setText("Power %d%%    Flaps %d    Wheels %s%s" % (
             round(self.throttle * 100), self.flaps, "down" if self.gear_down else "up", "    Autopilot" if self.autopilot else ""))
-        inside = name in ("Cockpit", "Passenger") and not self.crashed
+        inside = name in ("Cockpit", "Passenger", "On foot") and not self.crashed
         words = {"nose": "Nose", "left": "Left wing", "right": "Right wing", "tail": "Tail"}
         self.h_harm.setText("" if self.crashed else "\n".join("%s %s" % (words[k], "broken" if v > 1 else "cracked") for k, v in self.plane.hurt.items() if v))
         for t in (self.h_speed, self.h_height, self.h_power, self.h_keys):
             t.hide() if inside else t.show()
-        self.h_keys.setText("W faster   S slower   F flaps   G wheels   L lights   K air brakes   P autopilot   T time of day   Esc settings")
+        self.h_keys.setText("W faster   S slower   F flaps   G wheels   L lights   K air brakes   P autopilot   T time   U get up and walk   Esc settings")
         self.arms.signs(name if not self.crashed else "")
         self.raid.signs(name)
         self.war.signs(name)
@@ -1503,6 +1600,8 @@ def main():
                 game.plane.name, game.speed, game.pos.z, not game.ground, bool(game.crashed), game.snd["jet"].length(),
                 game.win.getGsg().getDriverRenderer()))
         return
+    game.greet = True
+    game.show_title(True)
     game.run()
 
 

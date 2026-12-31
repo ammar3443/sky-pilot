@@ -30,7 +30,16 @@ def split(plane, zone=None):
             step = data.getArray(0).getArrayFormat().getStride()
             raw = np.frombuffer(bytes(data.getArray(0).getHandle().getData()), np.uint8).reshape(-1, step)
             p = raw[:, :12].copy().view(np.float32).reshape(-1, 3)
-            if len(p) % 3 or g.getPrimitive(0).isIndexed():
+            if g.getNumPrimitives() != 1:
+                continue
+            prim = g.getPrimitive(0)
+            if prim.isIndexed():        # planes that were made into one piece
+                order = np.frombuffer(bytes(prim.getVertices().getHandle().getData()), np.uint16 if prim.getIndexStride() == 2 else np.uint32).astype(np.int64)
+                p = p[order]
+            else:
+                order = np.arange(prim.getFirstVertex(), prim.getFirstVertex() + prim.getNumVertices())
+                p = p[order]
+            if len(p) % 3 or not len(p):
                 continue
             c = p.reshape(-1, 3, 3).mean(1) @ m[:3, :3] + m[3, :3]
             x, y, z = c.T
@@ -39,7 +48,7 @@ def split(plane, zone=None):
             if zone:
                 where = np.where(plane.gone(x, y, z) & {"left": x < -wide, "right": x > wide, "nose": y > 0, "tail": y < 0}[zone], 20, -1)
                 for w in np.unique(where[where >= 0]):
-                    lots.setdefault(int(w), []).append((part, g, np.nonzero(where == w)[0], c[where == w]))
+                    lots.setdefault(int(w), []).append((part, g, order.reshape(-1, 3)[where == w], c[where == w]))
                 continue
             where = np.where(t > n * .42, 0, np.where(t > -n * .08, 1, np.where(t > -n * .55, 2, 3)))
             far = (np.abs(x) > wide) & (y > -n * .62)
@@ -49,7 +58,7 @@ def split(plane, zone=None):
                 where = np.where(near, 8 + k, where)
             where = np.where(plane.gone(x, y, z), -1, where)            # already lost earlier
             for w in np.unique(where[where >= 0]):
-                lots.setdefault(int(w), []).append((part, g, np.nonzero(where == w)[0], c[where == w]))
+                lots.setdefault(int(w), []).append((part, g, order.reshape(-1, 3)[where == w], c[where == w]))
     out = []
     for w, bits in lots.items():
         c = np.concatenate([b[3] for b in bits])
@@ -59,7 +68,7 @@ def split(plane, zone=None):
         mid = Point3(*[float(q) for q in (low + high) / 2])
         piece = NodePath("piece%d" % w)
         for part, g, tris, _ in bits:
-            ids = (tris[:, None] * 3 + np.arange(3)).ravel()
+            ids = tris.ravel()
             prim = GeomTriangles(Geom.UHStatic)
             prim.setIndexType(Geom.NTUint32)
             v = prim.modifyVertices()
@@ -79,8 +88,12 @@ def split(plane, zone=None):
         piece.setShaderInput("harm", (0, 0, 0, 0))
         piece.setShaderInput("cuts", (1e4, 1e4, 1e4, 1e4))
         size = sorted(float(q) for q in high - low)
+        piece.setPythonTag("spots", (c - np.array([mid.x, mid.y, mid.z]))[np.linspace(0, len(c) - 1, 60).astype(int)])     # places that can catch fire
         out.append((w, mid, piece, max(.15, size[0] * .42), size[2]))
     return out
+
+
+MOST_FIRES = 18
 
 
 class Wreck:
@@ -116,7 +129,7 @@ class Wreck:
     def _start(self, game, wet):
         self.g, self.wet, self.t, self.smoke = game, wet, 0.0, 0.0
         self.root = game.render.attachNewNode("wreck")
-        self.pieces, self.fires, self.balls = [], [], []
+        self.pieces, self.fires, self.balls, self.lit, self.spread, self.pools = [], [], [], {}, 0.0, 0
 
     def _card(self, mode):
         cm = CardMaker("fire")
@@ -131,12 +144,51 @@ class Wreck:
         np_.setBillboardPointEye() if mode else np_.setBillboardAxis()
         return np_
 
-    def _fire(self, piece, size):
+    def _fire(self, piece, size, spot=None):
+        """Flames on a piece (at a spot measured on that piece), or on the ground when piece is None."""
         flames = []
-        for k in range(4):
+        for k in range(4 if spot is None else 2):
             c = self._card(0)
-            flames.append((c, Vec3(random.gauss(0, .5), random.gauss(0, .5), 0) * size, size * random.uniform(.6, 1.1), random.random() * 9))
-        self.fires.append((piece, size, flames))
+            seed = random.random() * 9
+            c.setShaderInput("look", (0, 0, seed, 0))
+            flames.append((c, Vec3(random.gauss(0, .5), random.gauss(0, .5), 0) * size, size * random.uniform(.6, 1.1), seed))
+        self.fires.append((piece, size, flames, Point3(spot or (0, 0, 0)), self.t))
+        if piece is not None and piece not in self.lit:
+            self.lit[piece] = (Vec3(*(spot or (0, 0, 0))), self.t)
+
+    def _place(self, piece, spot):
+        return self.root.getRelativePoint(piece, spot) if piece is not None else Vec3(spot)
+
+    def _spread(self, dt):
+        """The fire jumps along the pieces, to other pieces close by, and over the ground where fuel ran out."""
+        self.spread -= dt
+        if self.spread > 0 or not self.fires or self.t > 40 or len(self.fires) >= MOST_FIRES:
+            return
+        self.spread = .16 if self.t < 5 else .4
+        g, world = self.g, self.g.world
+        piece, _, _, spot, _ = random.choice(self.fires)
+        at = self._place(piece, spot)
+        ground = world.ground(at.x, at.y)
+        if self.pools < MOST_FIRES // 3 and at.z < ground + 4 and ground > .3 and random.random() < .45:
+            a, d = random.uniform(0, math.tau), self.size * random.uniform(.3, .8)
+            x, y = at.x + math.cos(a) * d, at.y + math.sin(a) * d
+            if world.ground(x, y) > .3:
+                p = Vec3(x, y, world.ground(x, y) + .3)
+                self._fire(None, random.uniform(.8, 1.0 + self.size * .28), p)
+                self.pools += 1
+                if self.pools % 3 == 1:
+                    g.arms.scorch(Vec3(x, y, world.ground(x, y)), self.size * .55)
+            return
+        best = None
+        for q in random.sample(self.pieces, min(4, len(self.pieces))):
+            spots = q[0].getPythonTag("spots")
+            for k in (random.randrange(len(spots)) for _ in range(5)) if spots is not None else ():
+                c = Point3(*[float(v) for v in spots[k]])
+                d = (self._place(q[0], c) - at).length()
+                if 1.0 < d < self.size * 2.5 and (best is None or d < best[0]):
+                    best = (d, q[0], c, q[4])
+        if best:
+            self._fire(best[1], min(self.size * .7, random.uniform(.6, 1.0) + best[3] * .07), best[2])
 
     def _ball(self, off, size, life, wait):
         c = self._card(1)
@@ -180,8 +232,11 @@ class Wreck:
             np_.setPos(p)
             np_.setHpr(np_.getHpr() + spin * dt)
             np_.setShaderInput("bodyMat", g.render.getMat(np_))
-            burnt = 1 if self.wet else max(.24, 1 - self.t * .16)
-            np_.setColorScale(burnt, burnt, burnt, 1)
+            if np_ in self.lit:                     # paint burns away; rust, soot and bare metal are left
+                spot, since = self.lit[np_]
+                np_.setShaderInput("burn", Vec4(spot, .3 + (self.t - since) * (1.2 + size * .13)))
+        if not self.wet:
+            self._spread(dt)
         for b in list(self.balls):
             c, v, size, life, age, seed = b
             b[4] = age = age + dt
@@ -196,11 +251,14 @@ class Wreck:
             c.setPos(c.getPos() + v * dt * (1 - k * .5))
             c.setScale(size * (.55 + 1.5 * k ** .5))
             c.setShaderInput("look", (1, k, seed, 0))
-        grow, dying = min(1, self.t / .7), max(.35, 1 - self.t * .05)
+        grow, dying = min(1, self.t / .7), max(.4, 1 - max(0, self.t - 14) * .03)
         self.smoke -= dt
         spot, fires = Vec3(0), 0
-        for piece, size, flames in self.fires:
-            p = piece.getPos()
+        busy = {id(q) for q in random.sample(self.fires, min(4, len(self.fires)))}      # not all of them smoke at once
+        for one in self.fires:
+            piece, size, flames, spot_, since = one
+            p = self._place(piece, spot_)
+            young = min(1, (self.t - since) / .8)
             if world.ground(p.x, p.y) < 0 and p.z < 1:
                 for c, *_ in flames:
                     c.hide()
@@ -209,9 +267,9 @@ class Wreck:
             spot += p
             for c, off, s, seed in flames:
                 c.setPos(p + off - Vec3(0, 0, .3))
-                c.setScale(s * grow * dying * (.92 + .12 * math.sin(g.t * 9 + seed)))
-                c.setShaderInput("look", (0, 0, seed, 0))
-            if self.smoke <= 0:
+                c.show()
+                c.setScale(max(.02, s * grow * young * dying) * (.92 + .12 * math.sin(g.t * 9 + seed)))
+            if self.smoke <= 0 and id(one) in busy:
                 shade = random.uniform(.03, .12)
                 g.puff(Vec3(2.2 + random.gauss(0, .7), random.gauss(0, .7), 7 + size), size * random.uniform(.9, 1.5), (shade, shade, shade, .62), random.uniform(3.2, 5.2), -.8,
                        at=p + Vec3(random.gauss(0, .3) * size, random.gauss(0, .3) * size, size * 1.1))

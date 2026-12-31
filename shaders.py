@@ -157,11 +157,23 @@ void main() { if (frame.x > 0.0 && torn(bp) < 0.0) discard; color = vec4(1.0); }
 THING_F = """#version 150
 """ + COMMON + HAZE + SHADOW + HURT.replace("@F@", "") + TORN + """
 uniform vec4 look, box, p3d_ColorScale, wound0, wound1, wound2; uniform vec3 belly;
-uniform sampler2D decalTex;
+uniform sampler2D decalTex; uniform vec4 burn;      // burn: where the fire began on this piece, and how far it has come
 in vec3 wp, lp, wn, ln, bp; in vec4 col; out vec4 color;
 float seam(float x, float every, float w) {
     float f = abs(fract(x / every - .5) - .5) * every, px = fwidth(x);
     return (1.0 - smoothstep(w, w + px * 1.2, f)) * (1.0 - smoothstep(.02, .09, px));
+}
+vec3 rusty(vec3 p, float s) {       // burnt metal: soot, dull rust, grey ash and a little bare steel
+    vec4 big = texture(noiseTex, p.yz * .045 * s + p.x * .037 * s), mid = texture(noiseTex, p.xy * .16 * s + p.z * .13 * s);
+    vec4 fine = texture(noiseTex, p.xz * .55 * s + p.y * .47 * s), run = texture(noiseTex, vec2(p.y * .55 + p.x * .3, p.z * .06) * s);
+    float w = big.r * .5 + mid.g * .35 + fine.b * .15;
+    vec3 rust = mix(vec3(.060, .026, .014), vec3(.150, .066, .030), smoothstep(.35, .68, mid.r * .6 + fine.r * .4));
+    vec3 r = mix(vec3(.017, .016, .015), rust, smoothstep(.40, .60, w));
+    r = mix(r, vec3(.155, .150, .142), smoothstep(.52, .74, big.b * .55 + mid.b * .45) * .55);      // ash
+    r = mix(r, vec3(.24, .235, .23), smoothstep(.62, .76, fine.g * .6 + mid.r * .4) * .35);           // scraped steel
+    r *= .62 + .60 * run.g + .25 * (fine.r - .5);           // streaks that ran down
+    float panel = abs(fract(p.y * .62 * s) - .5);
+    return r * (.72 + .28 * smoothstep(.0, .035, .5 - panel));
 }
 float cell(vec2 p) { return fract(sin(dot(p, vec2(12.99, 78.23))) * 43758.5); }
 float cracks(vec2 p) {      // 0 on a crack, bigger away from it
@@ -289,10 +301,22 @@ void main() {
             float line = max(1.0 - smoothstep(.0, .015 + .05 * c, cracks(q)), (1.0 - smoothstep(.0, .045 * c, cracks(q * 2.3 + 4.0))) * smoothstep(.5, .9, c) * .8);
             base *= (1.0 - .95 * line * min(1.0, c * 3.0)) * (1.0 - c * .55 * smoothstep(.45, .8, grime));
             gloss *= 1.0 - .6 * c;
+            float bare = smoothstep(.50, .66, texture(noiseTex, bp.yz * .47 * s + bp.x * .39 * s).b + (grime - .5) * .5) * smoothstep(.15, .8, c);
+            base = mix(base, rusty(bp, s), bare * .9);          // the paint is scraped off
         }
         float burnt = exp(-edge * 2.2);         // torn metal at the broken edge
-        base = mix(base, vec3(.045, .042, .04) * (.5 + 1.5 * texture(noiseTex, bp.xz * .8 + bp.y).b), burnt);
-        if (!gl_FrontFacing) { base = vec3(.05, .052, .055); gloss = .2; metal = 0.0; }
+        base = mix(base, rusty(bp, s * 1.6) * .8, burnt);
+        if (!gl_FrontFacing) { base = mix(vec3(.05, .052, .055), rusty(bp, s) * .45, .6); gloss = .2; metal = 0.0; }
+        if (burn.w > 0.0) {                     // the fire eats its way along the plane
+            float wild = texture(noiseTex, bp.yz * .19 * s + bp.x * .13 * s).g - .5 + (texture(noiseTex, bp.xy * .7 * s + bp.z * .5 * s).r - .5) * .5;
+            float b = (burn.w - length(bp - burn.xyz)) / (1.2 + frame.z * .8) + wild * 2.4;
+            float gone = smoothstep(.2, 1.3, b), brown = smoothstep(-1.1, .3, b);
+            base *= mix(vec3(1.0), vec3(.40, .31, .24), brown);         // the paint turns brown and blisters
+            base = mix(base, rusty(bp, s), gone);
+            gloss = mix(gloss, .10, brown); metal *= 1.0 - gone;
+            float rim = exp(-pow((b - .45) * 2.6, 2.0));
+            glow += vec3(1.0, .26, .04) * rim * .55 * step(.0, burn.w - .2) * (.6 + .4 * sin(burn.w * 5.0 + wild * 30.0)) * smoothstep(60.0, 20.0, burn.w);
+        }
     }
     if (kind != 7) gloss = mix(gloss, max(gloss, .75), wet * max(n.z, 0.0));
     if (snow > .01 && look.x > 1.5 && look.x < 9.0 && kind != 4 && kind != 5 && kind != 6) base = mix(base, vec3(.80, .84, .90), snow * smoothstep(.35, .7, n.z + (texture(noiseTex, wp.xy * .2).r - .5) * .4) * (kind == 7 ? .8 : .95));

@@ -29,6 +29,7 @@ class World:
         tops = bases.level(self.h)
         self.pads = [(x, y, bases.WIDE, bases.WIDE, z) for (_, x, y), z in zip(bases.ENEMY, tops)]
         self.mended = 0
+        self.floors = [(*q, GROUND + .06) for q in APRONS] + [(*q, GROUND + .10) for q in RUNWAYS] + [(*q[:4], q[4] + .06) for q in self.pads]
         self.rows = self.h.tolist()         # plain lists are quicker for single look-ups
         self.solids, self.boxes = {}, 0
         self.blocks, self.attached, self.ruins, self.last = [], [], [], None      # meshes with buildings in them, signs, broken buildings, last thing hit
@@ -332,7 +333,10 @@ class World:
         def shape(build):
             m = Mesh()
             build(m)
-            return m.arrays(.2)
+            p, n, c = m.arrays(.2)          # points that are the same are stored once: far less memory
+            rows = np.concatenate([np.round(p, 4), np.round(n, 3), c], 1)
+            _, first, ids = np.unique(rows, axis=0, return_index=True, return_inverse=True)
+            return p[first], n[first], c[first], ids.reshape(-1)
         bark = hexcol("5a4634", MATT)
 
         def pine(m, sides, layers):
@@ -366,13 +370,15 @@ class World:
             wood = forest.attachNewNode(lod)
             wood.setPos(centre[0], centre[1], ground.mean())
             for shapes, lo, hi in ((near, 0, 1050), (far, 1050, 9000)):
-                parts = []
+                parts, order, base = [], [], 0
                 for kind in (0, 1):
                     pick = some[:, 2] == kind
                     if not pick.any():
                         continue
                     t, g = some[pick], ground[pick]
-                    p, n, c = shapes[kind]
+                    p, n, c, ids = shapes[kind]
+                    order.append((ids[None] + (base + np.arange(len(t)) * len(p))[:, None]).ravel())
+                    base += len(t) * len(p)
                     a = t[:, 4] * 6.283
                     ca, sa = np.cos(a)[:, None], np.sin(a)[:, None]
                     s = t[:, 3][:, None] * (1.05 if kind else 1.0)
@@ -388,7 +394,7 @@ class World:
                     col[..., :3] = np.clip(col[..., :3] * tint, 0, 255)
                     parts.append((np.stack([x, y, z], -1).reshape(-1, 3), np.stack([nx, ny, nz], -1).reshape(-1, 3),
                                   col.reshape(-1, 4).astype(np.uint8)))
-                from_arrays(*(np.concatenate(q) for q in zip(*parts)), wood, "trees")
+                from_arrays(*(np.concatenate(q) for q in zip(*parts)), wood, "trees", np.concatenate(order))
                 lod.addSwitch(hi, lo)
             for (x, y, kind, s, _), g in zip(some.tolist(), ground.tolist()):
                 self.solid(x, y, g - 2, g + (11.5 if kind else 9) * s, (1.6 if kind else 2.8) * s, None, "a tree")

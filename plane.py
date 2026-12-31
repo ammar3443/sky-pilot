@@ -76,6 +76,7 @@ class Plane:
         self.pod_list = []
         self.legs, self.swing, self.doors, self.bodies = [], [], [], []
         self.rollers, self.turning = [], 0.0            # wheels that turn: (node, radius)
+        self.deep = False           # after a hit by another plane much more breaks off
         self.hurt = dict.fromkeys(ZONES, 0)             # 0 fine, 1 cracked, 2 broken off
         self.m, self.p = Mesh(), Mesh()     # fixed colours, and painted parts
         self.build()
@@ -379,6 +380,9 @@ class Plane:
     def edges(self):
         """Where broken parts end: nose (y), left and right wing (distance from the middle), top of the tail (z)."""
         r, far, h = getattr(self, "R", self.length * .05), 1e4, self.hurt
+        if self.deep:
+            return (self.length * .12 if h["nose"] > 1 else far, self.span * .30 if h["left"] > 1 else far,
+                    self.span * .30 if h["right"] > 1 else far, -1e3 if h["tail"] > 1 else far)
         return (self.length / 2 - r * 1.15 if h["nose"] > 1 else far, self.span * HALF_WING if h["left"] > 1 else far,
                 self.span * HALF_WING if h["right"] > 1 else far, r + (self.high - r) * .5 if h["tail"] > 1 else far)
 
@@ -398,6 +402,7 @@ class Plane:
         self.root.setShaderInput("frame", (self.length / 2, self.span, getattr(self, "R", self.length * .05), 0))
 
     def mend(self):
+        self.deep = False
         if any(self.hurt.values()):
             self.hurt = dict.fromkeys(ZONES, 0)
             self.root.clearTwoSided()

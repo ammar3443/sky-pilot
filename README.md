@@ -4,7 +4,13 @@ A flight game for Windows, made for a young pilot. Fly 88 different planes round
 
 **To play:** download the newest exe from [Releases](https://github.com/ammar3443/sky-pilot/releases) and double-click it. Nothing to install.
 
-![Planes](pictures/8-all-88-planes.jpg)
+![Pick a plane](pictures/14-pick-a-plane.jpg)
+
+Park at Gate 1 of the airport: follow the yellow arrows and the plane is guided in, then the walkway comes. Fly into another plane and both break where they were hit.
+
+![Cargo](pictures/15-cargo.jpg)
+
+![Crash](pictures/16-crash.jpg)
 
 ![Enemy raid](pictures/11-enemy-raid.jpg)
 
@@ -20,12 +26,13 @@ A flight game for Windows, made for a young pilot. Fly 88 different planes round
 | A, D, V | Guns, missile, bomb (warplanes only) |
 | Q | Enemy raid: five waves of enemy fighters attack (planes with guns or missiles) |
 | J | War: your base and three team mates against three enemy bases (warplanes only) |
+| U | Get up: walk through the cabin while the autopilot flies, or get out when you have stopped. U again: back to your seat |
 | F, G, K | Flaps, wheels, air brakes |
 | L, E, B, P | Lights, engine, parking brake, autopilot |
 | C, or 1 to 9 and 0 | Cameras: behind, cockpit, wing, nose, tail, wheels, front, spin, fly-by, passenger |
 | T | Morning, day, evening, night |
 | Esc or O | Settings: weather, crashes on or off, repair all buildings and more |
-| R, H, M, F11 | Start again, pick a plane (from settings), sound, full screen |
+| R, H, M, F11 | Start again, the screen with all planes (from settings), sound, full screen |
 | N | Opens the nose of the C-5 Galaxy on the ground |
 
 When picking a plane: left and right change the plane, TAB jumps to the next kind, up and down change the airline or colour.

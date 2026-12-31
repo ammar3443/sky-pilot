@@ -1,6 +1,6 @@
 """Plays the game by itself, without a window or sound.
    python playtest.py planes 0,1,2 (or 2/8: the second of eight parts; also pieces and weapons)
-   python playtest.py rules (or easy, alarms, airport, menus, damage, collapse, weather)   python playtest.py tour 737
+   python playtest.py rules (or easy, alarms, airport, gate, walk, crowd, screen, planecrash, menus, damage, collapse, weather)   python playtest.py tour 737
    python playtest.py raid rules (or raid F-15: a robot pilot fights all the waves)
    python playtest.py war rules (or defend, fight, civil)"""
 import math
@@ -126,6 +126,86 @@ def rules():
     run(3, s=True)
     assert g.pos.x < x - 3 and not g.crashed, "cannot back up: %.1f" % (x - g.pos.x)
     print("backed up %.0f m" % (x - g.pos.x))
+
+
+def planecrash():
+    """Flying into other planes: each breaks where it was hit, on the ground and in the air."""
+    from raid import Enemy
+    def meet(kind, t, side, up, h, speed, ahead):
+        """Puts the player in front of a target so that a chosen part touches it."""
+        choose(who(kind))
+        t = t() if callable(t) else t
+        ahead = t.shape.length * ahead
+        a = math.radians(h)
+        n = g.plane
+        at = t.shape.root.getMat(g.render).xformPoint(main.Point3(side, ahead, up))
+        g.pos = main.Vec3(at) - main.Vec3(-math.sin(a), math.cos(a), 0) * (n.length * .5 + 9)
+        g.h, g.p, g.r, g.ground, g.speed, g.throttle, g.power = h, 0, 0, False, speed, .8, .8
+        g.above = 300
+        return t
+    def dummy(k=0):
+        for e in g.raid.enemies:
+            e.np.removeNode()
+        g.raid.clear()
+        e = Enemy(g.raid, g.raid.models[k], main.Vec3(0, 900, 420), 0)
+        e.steer = lambda *a: None
+        e.update = lambda dt: None
+        e.v = main.Vec3(0)
+        g.raid.enemies.append(e)
+        g.arms.targets.append(e)
+        return e
+    g.others = False
+    # my right wing against its nose: I come from the front, a little to the side
+    for kind in ("Boeing 737", "F-15"):
+        choose(who(kind))
+        wing = g.plane.span * .8
+        e2 = meet(kind, dummy, wing, 0, 180, 60, .5)
+        assert run(3, lambda: g.smashed or g.crashed), kind + ": flew through a fighter"
+        b = g.smashed[0]
+        print(kind, "hit its", b.zone, "| my damage", {k: v for k, v in g.plane.hurt.items() if v}, "| crashed", bool(g.crashed), "|", len(b.pieces), "pieces")
+        assert b.zone == "nose" and len(b.pieces) >= 2 and not g.crashed and g.plane.hurt["right"] == 2 and e2.done
+        run(14)
+        assert not g.crashed and b.landed, "the rest of the other plane never comes down, or I crashed"
+    # parked airliner on the ground: its wing, with my nose
+    p = max((t for t in g.arms.targets if type(t).__name__ == "Parked"), key=lambda t: t.shape.length)
+    for part, side, ahead in (("left", -p.shape.span * .6, 0), ("tail", 0, -.4)):
+        meet("Cessna", p, side, 1, p.np.getH() + 90, 45, ahead)
+        g.pos.z = p.pos.z + .6
+        assert run(4, lambda: g.crashed or g.smashed) and g.smashed, "no hit with a parked plane"
+        print("parked plane hit at the", g.smashed[0].zone, "crashed", bool(g.crashed))
+        assert p.np.isHidden() and g.smashed[0].zone == part
+        run(6)
+        assert g.smashed and g.smashed[0].body.getZ() > 10, "it fell through the ground"
+        g.world.mend()
+        run(.2)
+        assert not p.np.isHidden() and p.gone <= 0 and not any(p.shape.hurt.values()), "the parked plane does not come back"
+    # a flying airliner
+    g.others = True
+    choose(who("F-15"))
+    o = g.airport.others[2]
+    run(.2)
+    k = 0
+    while (o.ground or o.pos.z < 120) and k < 60 * 400:
+        g.airport.update(k / 30, 1 / 30)
+        k += 1
+    t = next(t for t in g.arms.targets if getattr(t, "o", None) is o)
+    choose(who("F-15"))
+    a = math.radians(o.h)
+    side = main.Vec3(math.cos(a), math.sin(a), 0)
+    g.pos, g.h, g.ground, g.speed, g.throttle, g.power, g.above = o.pos + side * 38, o.h + 90, False, 90, .8, .8, 200
+    g.airport.update, keep = lambda t, dt: None, g.airport.update
+    t.v, t.pos = main.Vec3(0), main.Vec3(o.pos)
+    assert run(4, lambda: g.smashed or g.crashed) and g.smashed, "flew through an airliner"
+    g.airport.update = keep
+    run(5)
+    assert o.lost > 0 and g.smashed, "the airliner did not break"
+    print("airliner hit at the", g.smashed[0].zone, g.h_msg.getText())
+    g.crashes = False
+    meet("F-15", dummy, 0, 0, 180, 60, .5)
+    run(3)
+    assert not g.smashed and not g.crashed, "easy mode must only bounce"
+    g.crashes = True
+    g.raid.clear()
 
 
 def damage():
@@ -660,6 +740,148 @@ def airport():
     del g.airport.update
 
 
+def screen():
+    """Every plane can be reached with the mouse, the picture and the plane belong together, and the button flies it."""
+    g.state = "title"
+    g.to_hangar()
+    s, wide, got = g.shelf, g.camLens.getAspectRatio(), set()
+    assert s.open, "the plane screen does not open"
+    click = lambda box, side=0: s.click((sum(box[:2]) / 2 + side - wide) / wide, sum(box[2:]) / 2)     # noqa: E731
+    for k in range(len(s.tabs)):
+        click(s.tabs[k][2])
+        assert s.kind == k, "tab %d" % k
+        lot = s.kinds[k][1]
+        while True:
+            for c, cell in enumerate(s.cells):
+                i = s.top * 4 + c
+                if i < len(lot) and lot[i] not in got:
+                    top = s.top
+                    click(cell[3])
+                    assert s.now() == lot[i] and s.top == top, "clicked %s, got %s" % (main.HANGAR[lot[i]].name, main.HANGAR[s.now()].name)
+                    got.add(lot[i])
+            top = s.top
+            s.scroll(4)
+            if s.top == top:
+                break
+    assert len(got) == len(main.HANGAR), "only %d planes" % len(got)
+    s.tab(4)
+    for key in (lambda: g.pick(1), lambda: g.pick_colour(-1), lambda: g.pick(-1), lambda: g.pick_colour(1)):
+        old = s.now()
+        key()
+        assert s.now() != old, "arrow key does nothing"
+    want = s.now()
+    click((-.46, .46, -.86, -.71), wide + .98)
+    assert g.state == "fly" and g.plane_i == want and not s.open, "the button does not fly the chosen plane"
+    g.state = "title"
+    g.greet = True
+    g.on_space()
+    assert s.open and g.state == "title", "SPACE at the title does not open the plane screen"
+    print("plane screen ok:", len(got), "planes")
+
+
+def gate(kinds):
+    """A robot drives from the runway to gate 1 with the keys, in small and big planes."""
+    P = g.airport.parking
+    for words in kinds:
+        choose(who(words))
+        t, near = 0, False
+        for _ in range(180 * 10):
+            near = near or math.hypot(g.pos.x - 62, g.pos.y - P.y) < 26
+            goal = (300, P.y) if near else (62, P.y)
+            want = math.degrees(math.atan2(-(goal[0] - g.pos.x), goal[1] - g.pos.y))
+            off = (want - g.h + 180) % 360 - 180
+            run(.1, space=g.speed < 6, s=g.speed > 9, left=off > 4, right=off < -4)
+            t += .1
+            assert not g.crashed, "%s crashed on the way to the gate at %s" % (words, g.pos)
+            if P.parked:
+                break
+        assert P.parked, "%s not parked: at %s, heading %.0f" % (words, g.pos, g.h)
+        run(12)
+        a = g.airport
+        if g.plane.airline:
+            assert a.gates[0].shift < .05 and not a.riders[0].root.isHidden(), words + ": the walkway does not come"
+        print("%s parked after %.0f s, %.1f m from the line" % (words, t, abs(g.pos.y - P.y)))
+        run(1)
+        assert run(45, lambda: g.pos.x < 90, s=True), words + " cannot back out of the gate"
+        assert not P.parked and not g.crashed
+
+
+def walk():
+    """Walking in the cabin during a flight, and outside."""
+    choose(who("Boeing 737"))
+    air(0, 500, 300, 0)
+    F, c = g.foot, g.cabin
+    F.switch()
+    assert F.mode == "cabin" and g.autopilot
+    low = 1e9
+    for part in ({"up": True}, {"left": True}, {"up": True, "space": True}):
+        for _ in range(130 if "up" in part else 16):
+            run(.1, lambda: not F.mode, **part)
+            low = min(low, g.above)
+            assert c.back < F.y < c.front and -.2 < F.x < 3.2 or not F.mode, "walked through a wall"
+            if part == {"up": True} and F.y < c.back + .5:
+                break
+        if part == {"up": True}:
+            print("walked to y %.1f of %.1f" % (F.y, c.back))
+            assert F.y < c.rows_begin, "cannot reach the back"
+            F.x, F.h = 1.5, 180
+        if part == {"left": True}:
+            F.h = 0
+    assert not F.mode and main.CAMERAS[g.cam_i][0] == "Cockpit", "the cockpit door does not work"
+    assert not g.crashed and low > 40, "the autopilot flew too low: %.0f" % low
+    choose(who("F-15"))
+    air(0, 500, 300, 0)
+    F.switch()
+    assert not F.mode, "got out of a flying fighter"
+    choose(who("F-15"))
+    run(.2)
+    F.switch()
+    assert F.mode == "outside"
+    g.arms.clear()
+    old, at = g.pos + main.Vec3(0), F.pos + main.Vec3(0)
+    run(4, up=True, space=True, a=True)
+    assert (F.pos - at).length() > 8 and (g.pos - old).length() < .1, "the plane moved, or the pilot did not"
+    F.pos, F.h = main.Vec3(150, -100, 14), -90      # into the wall of the terminal
+    run(8, up=True, space=True)
+    assert not g.world.hit(F.pos.x, F.pos.y, F.pos.z + 1), "walked through a wall outside"
+    F.switch()
+    assert F.mode == "outside", "got in from far away"
+    F.pos = g.pos + main.Vec3(4, 0, 0)
+    F.switch()
+    assert not F.mode
+    assert run(30, lambda: not g.ground, space=True, up=True) and not g.crashed, "cannot take off after the walk"
+    choose(who("Boeing 737"))           # the door of an airliner
+    F.switch()
+    F.x, F.y, F.h = .3, c.front - 1.2 if g.cabin is c else g.cabin.front - 1.2, 90
+    run(2, lambda: F.mode == "outside", up=True)
+    assert F.mode == "outside", "the door does not work"
+    choose(who("Cessna"))
+    assert not F.mode and F.body.root.isHidden()
+
+
+def crowd():
+    """People in the city: outside the buildings, only near the camera, and not too many."""
+    C, (cx, cy, _) = g.crowd, main.CITY if hasattr(main, "CITY") else __import__("layout").CITY
+    choose(who("F-15"))
+    g.foot.go_out()
+    for dx, dy in ((0, 0), (170, 60), (-160, -170)):
+        g.foot.pos = main.Vec3(cx + dx - 47, cy + dy, 14)
+        run(3)
+        on = [w for w in C.lot if w.on]
+        bad = 0
+        for _ in range(20):
+            run(.5)
+            bad += sum(1 for w in on if w.on and g.world.hit(w.root.getX(), w.root.getY(), w.root.getZ() + 1))
+        eye = g.camera.getPos(g.render)
+        far = max((w.root.getPos() - eye).length() for w in C.lot if w.on)
+        print("%d people, farthest %.0f m, inside walls %d" % (len(on), far, bad))
+        assert len(on) > 20 and far < 330 and not bad
+    choose(who("F-15"))
+    air(cx, cy, 500, 0)
+    run(1)
+    assert not any(w.on for w in C.lot), "people are drawn although nobody can see them"
+
+
 def menus():
     choose(who("Boeing 737"))
     for i in range(len(main.CAMERAS)):
@@ -713,10 +935,12 @@ def some():
 
 if job in ("planes", "pieces", "weapons"):
     {"planes": planes, "pieces": pieces, "weapons": weapons}[job](some())
+elif job == "gate":
+    gate(sys.argv[2:] or ("Boeing 737", "A380", "F-15", "Cessna", "C-130"))
 elif job in ("raid", "war"):
     {"raid": raid, "war": war}[job](sys.argv[2])
 elif job != "tour":
-    {"rules": rules, "easy": easy, "alarms": alarms, "airport": airport, "menus": menus, "damage": damage, "collapse": collapse, "weather": weather}[job]()
+    {"rules": rules, "easy": easy, "alarms": alarms, "airport": airport, "menus": menus, "screen": screen, "planecrash": planecrash, "walk": walk, "crowd": crowd, "damage": damage, "collapse": collapse, "weather": weather}[job]()
 else:
     tour(who(sys.argv[2]))
 print("ALL GOOD:", *sys.argv[1:])
